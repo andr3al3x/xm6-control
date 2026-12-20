@@ -1,4 +1,5 @@
 import SwiftUI
+import XM6AppCore
 import XM6Protocol
 
 struct EqualizerTabView: View {
@@ -8,6 +9,18 @@ struct EqualizerTabView: View {
         GridItem(.flexible(), spacing: 6),
         GridItem(.flexible(), spacing: 6),
     ]
+
+    private var activeEqualizer: EqualizerState {
+        viewModel.headsetState.equalizer ?? EqualizerState()
+    }
+
+    private var presetOptions: [EQPreset] {
+        var presets = EQPreset.knownCases
+        if !presets.contains(activeEqualizer.preset) {
+            presets.append(activeEqualizer.preset)
+        }
+        return presets
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -20,11 +33,11 @@ struct EqualizerTabView: View {
                         Picker(
                             "EQ Preset",
                             selection: Binding(
-                                get: { viewModel.headsetState.equalizer.preset },
+                                get: { activeEqualizer.preset },
                                 set: { viewModel.setEqualizerPreset($0) }
                             )
                         ) {
-                            ForEach(EQPreset.allCases) { preset in
+                            ForEach(presetOptions) { preset in
                                 Text(preset.displayName).tag(preset)
                             }
                         }
@@ -45,7 +58,7 @@ struct EqualizerTabView: View {
 
                     HStack(alignment: .bottom, spacing: 3) {
                         ForEach(0..<EqualizerState.bandCount, id: \.self) { index in
-                            let gain = viewModel.headsetState.equalizer.bands[index]
+                            let gain = activeEqualizer.bands[index]
                             VStack(spacing: 4) {
                                 Text(gain > 0 ? "+\(gain)" : "\(gain)")
                                     .font(.system(size: 9, weight: .medium, design: .monospaced))
@@ -90,8 +103,8 @@ struct EqualizerTabView: View {
                         ForEach(CuratedEQProfile.xm6Profiles) { profile in
                             CuratedProfileTile(
                                 profile: profile,
-                                isActive: viewModel.headsetState.equalizer.preset.isCustom
-                                    && viewModel.headsetState.equalizer.bands == profile.bands
+                                isActive: viewModel.headsetState.equalizer?.preset.isCustom == true
+                                    && viewModel.headsetState.equalizer?.bands == profile.bands
                             ) {
                                 viewModel.applyCuratedEQProfile(profile)
                             }

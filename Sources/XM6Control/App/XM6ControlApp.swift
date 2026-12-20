@@ -1,4 +1,5 @@
 import AppKit
+import XM6AppCore
 
 @main
 @MainActor

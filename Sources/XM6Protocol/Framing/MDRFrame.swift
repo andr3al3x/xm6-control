@@ -70,29 +70,7 @@ public struct MDRFrame: Equatable, Sendable {
             throw ProtocolError.invalidDelimiters
         }
 
-        let escapedBody = wire.dropFirst().dropLast()
-        var inner = Data(capacity: escapedBody.count)
-
-        var idx = escapedBody.startIndex
-        while idx < escapedBody.endIndex {
-            let byte = escapedBody[idx]
-            if byte == escapeByte {
-                let nextIdx = escapedBody.index(after: idx)
-                guard nextIdx < escapedBody.endIndex else {
-                    throw ProtocolError.invalidEscapeSequence(byte: byte)
-                }
-                let escapedVal = escapedBody[nextIdx]
-                let unescaped = escapedVal &+ 0x10
-                guard unescaped == endMarker || unescaped == escapeByte || unescaped == startMarker else {
-                    throw ProtocolError.invalidEscapeSequence(byte: escapedVal)
-                }
-                inner.append(unescaped)
-                idx = escapedBody.index(after: nextIdx)
-            } else {
-                inner.append(byte)
-                idx = escapedBody.index(after: idx)
-            }
-        }
+        let inner = try unescape(wire.dropFirst().dropLast())
 
         // Minimum unescaped inner length: type(1) + seq(1) + len(4) + checksum(1) = 7
         guard inner.count >= 7, let receivedChecksum = inner.last else {
@@ -111,6 +89,9 @@ public struct MDRFrame: Equatable, Sendable {
         }
 
         let seq = inner[inner.index(inner.startIndex, offsetBy: 1)]
+        guard seq == 0 || seq == 1 else {
+            throw ProtocolError.invalidSequenceNumber(seq)
+        }
 
         let lenStart = inner.index(inner.startIndex, offsetBy: 2)
         let declaredLength = Int(
@@ -131,6 +112,31 @@ public struct MDRFrame: Equatable, Sendable {
         return MDRFrame(dataType: dataType, sequenceNumber: seq, payload: payload)
     }
 
+    private static func unescape(_ escapedBody: Data.SubSequence) throws -> Data {
+        var inner = Data(capacity: escapedBody.count)
+        var idx = escapedBody.startIndex
+        while idx < escapedBody.endIndex {
+            let byte = escapedBody[idx]
+            if byte == escapeByte {
+                let nextIdx = escapedBody.index(after: idx)
+                guard nextIdx < escapedBody.endIndex else {
+                    throw ProtocolError.invalidEscapeSequence(byte: byte)
+                }
+                let escapedVal = escapedBody[nextIdx]
+                let unescaped = escapedVal &+ 0x10
+                guard unescaped == endMarker || unescaped == escapeByte || unescaped == startMarker else {
+                    throw ProtocolError.invalidEscapeSequence(byte: escapedVal)
+                }
+                inner.append(unescaped)
+                idx = escapedBody.index(after: nextIdx)
+            } else {
+                inner.append(byte)
+                idx = escapedBody.index(after: idx)
+            }
+        }
+        return inner
+    }
+
     public static func computeChecksum<S: Sequence>(_ bytes: S) -> UInt8 where S.Element == UInt8 {
         var sum: UInt8 = 0
         for b in bytes {
@@ -141,12 +147,17 @@ public struct MDRFrame: Equatable, Sendable {
 }
 
 /// Incremental stream parser for RFCOMM byte chunks.
-/// Handles arbitrary fragmentation, coalesced frames, and resynchronization.
+/// Handles arbitrary fragmentation, coalesced frames, resynchronization, and max-buffer bounds.
 public struct MDRFrameParser: Sendable {
+    public static let defaultMaxFrameBytes = 65_536
+
+    private let maxFrameBytes: Int
     private var buffer = Data()
     private var inFrame = false
 
-    public init() {}
+    public init(maxFrameBytes: Int = defaultMaxFrameBytes) {
+        self.maxFrameBytes = max(maxFrameBytes, 16)
+    }
 
     public mutating func reset() {
         buffer.removeAll(keepingCapacity: true)
@@ -164,6 +175,12 @@ public struct MDRFrameParser: Sendable {
                 buffer.append(byte)
                 inFrame = true
             } else if inFrame {
+                if buffer.count >= maxFrameBytes {
+                    buffer.removeAll(keepingCapacity: true)
+                    inFrame = false
+                    results.append(.failure(.frameTooLarge(maxBytes: maxFrameBytes)))
+                    continue
+                }
                 buffer.append(byte)
                 if byte == MDRFrame.endMarker {
                     let wire = buffer

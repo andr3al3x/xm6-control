@@ -1,24 +1,7 @@
 import AppKit
 import SwiftUI
+import XM6AppCore
 import XM6Protocol
-
-public enum ControlTab: String, CaseIterable, Identifiable {
-    case sound = "Sound"
-    case eq = "EQ"
-    case system = "System"
-    case device = "Device"
-
-    public var id: String { rawValue }
-
-    var iconName: String {
-        switch self {
-        case .sound: return "waveform"
-        case .eq: return "slider.vertical.3"
-        case .system: return "gearshape"
-        case .device: return "antenna.radiowaves.left.and.right"
-        }
-    }
-}
 
 struct MenuBarContentView: View {
     @ObservedObject var viewModel: HeadsetViewModel

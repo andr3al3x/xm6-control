@@ -62,7 +62,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 EOF
 
 echo "Ad-hoc signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "Done! Launch with:"
 echo "  open \"$APP_BUNDLE\""

@@ -1,4 +1,5 @@
 import SwiftUI
+import XM6AppCore
 import XM6Protocol
 
 struct SoundTabView: View {
@@ -14,7 +15,7 @@ struct SoundTabView: View {
                         NoiseControlTile(
                             icon: "waveform.slash",
                             title: "ANC",
-                            isSelected: viewModel.headsetState.noiseControl.kind == .noiseCanceling
+                            isSelected: viewModel.headsetState.noiseControl?.kind == .noiseCanceling
                         ) {
                             viewModel.setNoiseControlKind(.noiseCanceling)
                         }
@@ -22,7 +23,7 @@ struct SoundTabView: View {
                         NoiseControlTile(
                             icon: "ear.and.waveform",
                             title: "Ambient",
-                            isSelected: viewModel.headsetState.noiseControl.kind == .ambientSound
+                            isSelected: viewModel.headsetState.noiseControl?.kind == .ambientSound
                         ) {
                             viewModel.setNoiseControlKind(.ambientSound)
                         }
@@ -30,7 +31,7 @@ struct SoundTabView: View {
                         NoiseControlTile(
                             icon: "speaker.slash",
                             title: "Off",
-                            isSelected: viewModel.headsetState.noiseControl.kind == .off
+                            isSelected: viewModel.headsetState.noiseControl?.kind == .off
                         ) {
                             viewModel.setNoiseControlKind(.off)
                         }
@@ -75,10 +76,11 @@ struct SoundTabView: View {
                     title: "DSEE Extreme",
                     subtitle: "AI upscaling for compressed audio",
                     isOn: Binding(
-                        get: { viewModel.headsetState.smartFeatures.dseeExtremeEnabled },
+                        get: { viewModel.headsetState.smartFeatures.dseeExtremeEnabled ?? false },
                         set: { viewModel.setDSEE($0) }
                     )
                 )
+                .disabled(viewModel.headsetState.smartFeatures.dseeExtremeEnabled == nil)
             }
         }
     }

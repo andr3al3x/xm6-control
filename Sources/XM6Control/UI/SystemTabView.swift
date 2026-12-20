@@ -1,8 +1,21 @@
 import SwiftUI
+import XM6AppCore
 import XM6Protocol
 
 struct SystemTabView: View {
     @ObservedObject var viewModel: HeadsetViewModel
+
+    private var activeAutoPowerOff: AutoPowerOffMode {
+        viewModel.headsetState.smartFeatures.autoPowerOff ?? .offWhenRemoved
+    }
+
+    private var autoPowerOffOptions: [AutoPowerOffMode] {
+        var modes = AutoPowerOffMode.knownCases
+        if !modes.contains(activeAutoPowerOff) {
+            modes.append(activeAutoPowerOff)
+        }
+        return modes
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -13,10 +26,11 @@ struct SystemTabView: View {
                         title: "Speak-to-Chat",
                         subtitle: "Pause playback when you start speaking",
                         isOn: Binding(
-                            get: { viewModel.headsetState.smartFeatures.speakToChatEnabled },
+                            get: { viewModel.headsetState.smartFeatures.speakToChatEnabled ?? false },
                             set: { viewModel.setSpeakToChat($0) }
                         )
                     )
+                    .disabled(viewModel.headsetState.smartFeatures.speakToChatEnabled == nil)
 
                     Divider().opacity(0.55)
 
@@ -25,10 +39,11 @@ struct SystemTabView: View {
                         title: "Multipoint Connection",
                         subtitle: "Stay connected to 2 devices at once",
                         isOn: Binding(
-                            get: { viewModel.headsetState.smartFeatures.multipointEnabled },
+                            get: { viewModel.headsetState.smartFeatures.multipointEnabled ?? false },
                             set: { viewModel.setMultipoint($0) }
                         )
                     )
+                    .disabled(viewModel.headsetState.smartFeatures.multipointEnabled == nil)
 
                     Divider().opacity(0.55)
 
@@ -37,10 +52,11 @@ struct SystemTabView: View {
                         title: "Wearing Detection",
                         subtitle: "Pause when headphones are taken off",
                         isOn: Binding(
-                            get: { viewModel.headsetState.smartFeatures.pauseWhenTakenOff },
+                            get: { viewModel.headsetState.smartFeatures.pauseWhenTakenOff ?? false },
                             set: { viewModel.setPauseWhenRemoved($0) }
                         )
                     )
+                    .disabled(viewModel.headsetState.smartFeatures.pauseWhenTakenOff == nil)
 
                     Divider().opacity(0.55)
 
@@ -71,17 +87,18 @@ struct SystemTabView: View {
                         Picker(
                             "Auto Power Off",
                             selection: Binding(
-                                get: { viewModel.headsetState.smartFeatures.autoPowerOff },
+                                get: { activeAutoPowerOff },
                                 set: { viewModel.setAutoPowerOff($0) }
                             )
                         ) {
-                            ForEach(AutoPowerOffMode.allCases) { mode in
+                            ForEach(autoPowerOffOptions) { mode in
                                 Text(mode.displayName).tag(mode)
                             }
                         }
                         .labelsHidden()
                         .controlSize(.small)
                         .frame(width: 146)
+                        .disabled(viewModel.headsetState.smartFeatures.autoPowerOff == nil)
                     }
 
                     Divider().opacity(0.55)

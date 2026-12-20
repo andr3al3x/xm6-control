@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import XM6AppCore
 import XM6Protocol
 
 /// Manages the macOS `NSStatusItem` (left-click popover + right-click quick actions `NSMenu`).
@@ -39,8 +40,8 @@ final class StatusBarController: NSObject {
     }
 
     private func observeState() {
-        viewModel.$connectionState
-            .merge(with: viewModel.$headsetState.map { _ in self.viewModel.connectionState })
+        viewModel.connection.$connectionState
+            .merge(with: viewModel.connection.$headsetState.map { _ in self.viewModel.connectionState })
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusIcon()
@@ -118,19 +119,19 @@ final class StatusBarController: NSObject {
                 makeActionItem(
                     title: "Noise Canceling (ANC)",
                     action: #selector(selectANC),
-                    checked: viewModel.headsetState.noiseControl.kind == .noiseCanceling
+                    checked: viewModel.headsetState.noiseControl?.kind == .noiseCanceling
                 ))
             menu.addItem(
                 makeActionItem(
                     title: "Ambient Sound",
                     action: #selector(selectAmbient),
-                    checked: viewModel.headsetState.noiseControl.kind == .ambientSound
+                    checked: viewModel.headsetState.noiseControl?.kind == .ambientSound
                 ))
             menu.addItem(
                 makeActionItem(
                     title: "Noise Control Off",
                     action: #selector(selectOff),
-                    checked: viewModel.headsetState.noiseControl.kind == .off
+                    checked: viewModel.headsetState.noiseControl?.kind == .off
                 ))
 
             menu.addItem(.separator())
@@ -140,13 +141,13 @@ final class StatusBarController: NSObject {
                 makeActionItem(
                     title: "DSEE Extreme",
                     action: #selector(toggleDSEE),
-                    checked: viewModel.headsetState.smartFeatures.dseeExtremeEnabled
+                    checked: viewModel.headsetState.smartFeatures.dseeExtremeEnabled == true
                 ))
             menu.addItem(
                 makeActionItem(
                     title: "Speak-to-Chat",
                     action: #selector(toggleSpeakToChat),
-                    checked: viewModel.headsetState.smartFeatures.speakToChatEnabled
+                    checked: viewModel.headsetState.smartFeatures.speakToChatEnabled == true
                 ))
 
             // Curated EQ Profiles submenu
@@ -159,8 +160,8 @@ final class StatusBarController: NSObject {
                 )
                 item.target = self
                 item.representedObject = profile.id
-                if viewModel.headsetState.equalizer.preset.isCustom
-                    && viewModel.headsetState.equalizer.bands == profile.bands
+                if let eq = viewModel.headsetState.equalizer,
+                    eq.preset.isCustom && eq.bands == profile.bands
                 {
                     item.state = .on
                 }
@@ -234,11 +235,13 @@ final class StatusBarController: NSObject {
     }
 
     @objc private func toggleDSEE() {
-        viewModel.setDSEE(!viewModel.headsetState.smartFeatures.dseeExtremeEnabled)
+        let current = viewModel.headsetState.smartFeatures.dseeExtremeEnabled ?? false
+        viewModel.setDSEE(!current)
     }
 
     @objc private func toggleSpeakToChat() {
-        viewModel.setSpeakToChat(!viewModel.headsetState.smartFeatures.speakToChatEnabled)
+        let current = viewModel.headsetState.smartFeatures.speakToChatEnabled ?? false
+        viewModel.setSpeakToChat(!current)
     }
 
     @objc private func selectCuratedEQ(_ sender: NSMenuItem) {

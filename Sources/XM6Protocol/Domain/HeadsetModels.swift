@@ -1,73 +1,11 @@
 import Foundation
 
-/// Known Sony MDR V2 / WH-1000XM6 Bluetooth RFCOMM service UUIDs.
-public enum SonyBluetoothConstants {
-    /// Primary XM6 MDR V2 service UUID observed on macOS IOBluetooth.
-    public static let xm6ServiceUUID = "956C7B26-D49A-4BA8-B03F-B17D393CB6E2"
-    /// Alternate Sony MDR V2 service UUID.
-    public static let mdrV2ServiceUUID = "956C7B26-B496-4447-AD7B-3A47900D8C86"
-    /// Broader Sony MDR service UUID container.
-    public static let mdrLegacyServiceUUID = "96CC203E-5068-46AD-B32D-E316F5E069BA"
-
-    public static let candidateServiceUUIDs: [String] = [
-        xm6ServiceUUID,
-        mdrV2ServiceUUID,
-        mdrLegacyServiceUUID,
-    ]
-
-    /// Standard RFCOMM channel for WH-1000XM6 control stream when SDP omits or differs.
-    public static let defaultRFCOMMChannelID: UInt8 = 9
-}
-
-/// Represents a paired Bluetooth device candidate.
-public struct BluetoothDeviceInfo: Identifiable, Equatable, Hashable, Sendable {
-    public let id: String
-    public let name: String
-    public let address: String
-    public let isConnected: Bool
-
-    public init(id: String, name: String, address: String, isConnected: Bool) {
-        self.id = id
-        self.name = name
-        self.address = address
-        self.isConnected = isConnected
-    }
-
-    /// Heuristic match for Sony WH-1000XM6 (or compatible Sony MDR V2 headphones).
-    public var isLikelyXM6: Bool {
-        let upper = name.uppercased()
-        return upper.contains("XM6") || upper.contains("WH-1000XM6") || upper.contains("YY2984")
-    }
-
-    public var isLikelySonyHeadset: Bool {
-        let upper = name.uppercased()
-        return isLikelyXM6
-            || upper.contains("WH-1000X")
-            || upper.contains("WF-1000X")
-            || upper.contains("ULT WEAR")
-            || upper.contains("SONY")
-    }
-}
-
-/// Connection lifecycle for the headset session.
-public enum ConnectionState: Equatable, Sendable {
-    case disconnected
-    case connecting(deviceName: String)
-    case handshaking(deviceName: String)
-    case connected(deviceName: String)
-    case failed(reason: String)
-
-    public var isConnected: Bool {
-        if case .connected = self { return true }
-        return false
-    }
-
-    public var isBusy: Bool {
-        switch self {
-        case .connecting, .handshaking: return true
-        default: return false
-        }
-    }
+/// Sony MDR V2 NC/ASM wire format variant.
+public enum NCASMFormat: UInt8, Equatable, Hashable, Sendable {
+    /// Seamless NC/ASM V2 with Auto Ambient Sound (WH-1000XM6, 9-byte payload).
+    case xm6 = 0x19
+    /// Legacy V2 NC/ASM (WH-1000XM4 / ULT WEAR, 7-byte payload).
+    case legacyV2 = 0x17
 }
 
 /// Noise Control mode — invalid combinations are unrepresentable.
@@ -149,22 +87,64 @@ public enum AudioCodec: Equatable, Sendable {
     }
 }
 
-/// Sony MDR V2 Equalizer preset identifiers.
-public enum EQPreset: UInt8, CaseIterable, Identifiable, Sendable {
-    case off = 0x00
-    case bright = 0x01
-    case excited = 0x02
-    case mellow = 0x03
-    case relaxed = 0x04
-    case vocal = 0x05
-    case trebleBoost = 0x06
-    case bassBoost = 0x07
-    case speech = 0x08
-    case custom1 = 0xA0
-    case custom2 = 0xA1
-    case manual = 0xA2
+/// Sony MDR V2 Equalizer preset identifiers (preserves unknown wire values).
+public enum EQPreset: Equatable, Hashable, Identifiable, Sendable {
+    case off
+    case bright
+    case excited
+    case mellow
+    case relaxed
+    case vocal
+    case trebleBoost
+    case bassBoost
+    case speech
+    case custom1
+    case custom2
+    case manual
+    case unknown(UInt8)
 
-    public var id: UInt8 { rawValue }
+    public static let knownCases: [EQPreset] = [
+        .off, .bright, .excited, .mellow, .relaxed, .vocal,
+        .trebleBoost, .bassBoost, .speech, .custom1, .custom2, .manual,
+    ]
+
+    public init(wireByte: UInt8) {
+        switch wireByte {
+        case 0x00: self = .off
+        case 0x01: self = .bright
+        case 0x02: self = .excited
+        case 0x03: self = .mellow
+        case 0x04: self = .relaxed
+        case 0x05: self = .vocal
+        case 0x06: self = .trebleBoost
+        case 0x07: self = .bassBoost
+        case 0x08: self = .speech
+        case 0xA0: self = .custom1
+        case 0xA1: self = .custom2
+        case 0xA2: self = .manual
+        default: self = .unknown(wireByte)
+        }
+    }
+
+    public var wireByte: UInt8 {
+        switch self {
+        case .off: return 0x00
+        case .bright: return 0x01
+        case .excited: return 0x02
+        case .mellow: return 0x03
+        case .relaxed: return 0x04
+        case .vocal: return 0x05
+        case .trebleBoost: return 0x06
+        case .bassBoost: return 0x07
+        case .speech: return 0x08
+        case .custom1: return 0xA0
+        case .custom2: return 0xA1
+        case .manual: return 0xA2
+        case .unknown(let raw): return raw
+        }
+    }
+
+    public var id: UInt8 { wireByte }
 
     public var displayName: String {
         switch self {
@@ -180,6 +160,7 @@ public enum EQPreset: UInt8, CaseIterable, Identifiable, Sendable {
         case .custom1: return "Custom 1"
         case .custom2: return "Custom 2"
         case .manual: return "Manual"
+        case .unknown(let raw): return String(format: "Preset 0x%02X", raw)
         }
     }
 
@@ -231,88 +212,45 @@ public struct EqualizerState: Equatable, Sendable {
     }
 }
 
-/// Curated 10-band EQ profiles tailored for the Sony WH-1000XM6 sound signature.
-/// Applied to the headset via `Custom 1` (`0xA0`) with all 10 bands.
-public struct CuratedEQProfile: Identifiable, Equatable, Sendable {
-    public let id: String
-    public let name: String
-    public let source: String
-    public let subtitle: String
-    public let iconName: String
-    public let bands: [Int]
+/// Auto Power Off behavior (preserves unknown wire values).
+public enum AutoPowerOffMode: Equatable, Hashable, Identifiable, Sendable {
+    case offWhenRemoved
+    case offAfter5Min
+    case offAfter30Min
+    case offAfter60Min
+    case offAfter180Min
+    case doNotTurnOff
+    case unknown(UInt8)
 
-    public init(id: String, name: String, source: String, subtitle: String, iconName: String, bands: [Int]) {
-        self.id = id
-        self.name = name
-        self.source = source
-        self.subtitle = subtitle
-        self.iconName = iconName
-        self.bands = EqualizerState(preset: .custom1, bands: bands).bands
+    public static let knownCases: [AutoPowerOffMode] = [
+        .offWhenRemoved, .offAfter5Min, .offAfter30Min, .offAfter60Min, .offAfter180Min, .doNotTurnOff,
+    ]
+
+    public init(wireByte: UInt8) {
+        switch wireByte {
+        case 0x00: self = .offWhenRemoved
+        case 0x01: self = .offAfter5Min
+        case 0x02: self = .offAfter30Min
+        case 0x03: self = .offAfter60Min
+        case 0x04: self = .offAfter180Min
+        case 0x11: self = .doNotTurnOff
+        default: self = .unknown(wireByte)
+        }
     }
 
-    /// Order of bands: 31, 63, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz (-6...+6 dB)
-    public static let xm6Profiles: [CuratedEQProfile] = [
-        CuratedEQProfile(
-            id: "clean-balanced",
-            name: "Clean & Balanced",
-            source: "r/sonyheadphones",
-            subtitle: "Trims 63 Hz bloat, lifts mids & air",
-            iconName: "sparkles",
-            bands: [1, -3, 0, 0, 4, 2, 2, 3, 1, 5]
-        ),
-        CuratedEQProfile(
-            id: "harman-neutral",
-            name: "Harman Neutral",
-            source: "RTINGS / Harman",
-            subtitle: "Studio balance, tames warm low-mids",
-            iconName: "waveform.path.ecg",
-            bands: [1, 0, -2, -2, 1, 2, 3, 2, 1, 1]
-        ),
-        CuratedEQProfile(
-            id: "hyper-v",
-            name: "Hyper V-Shape",
-            source: "YouTube / Community",
-            subtitle: "Energetic pop, EDM & crisp highs",
-            iconName: "bolt.fill",
-            bands: [1, 1, -3, -3, 4, 2, 1, 6, 2, 6]
-        ),
-        CuratedEQProfile(
-            id: "clear-vocals",
-            name: "Clear Vocals",
-            source: "r/sonyheadphones",
-            subtitle: "Forward speech, acoustic & podcasts",
-            iconName: "mic.fill",
-            bands: [-2, -2, -1, 0, 1, 3, 4, 3, 1, 0]
-        ),
-        CuratedEQProfile(
-            id: "deep-bass",
-            name: "Punchy Bass",
-            source: "Community Bass",
-            subtitle: "Sub-bass slam without muddy mids",
-            iconName: "speaker.wave.3.fill",
-            bands: [5, 4, 2, -1, 0, 1, 1, 2, 1, 1]
-        ),
-        CuratedEQProfile(
-            id: "flat",
-            name: "Flat (0 dB)",
-            source: "Reference",
-            subtitle: "Uncolored 0 dB baseline",
-            iconName: "minus",
-            bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        ),
-    ]
-}
+    public var wireByte: UInt8 {
+        switch self {
+        case .offWhenRemoved: return 0x00
+        case .offAfter5Min: return 0x01
+        case .offAfter30Min: return 0x02
+        case .offAfter60Min: return 0x03
+        case .offAfter180Min: return 0x04
+        case .doNotTurnOff: return 0x11
+        case .unknown(let raw): return raw
+        }
+    }
 
-/// Auto Power Off behavior.
-public enum AutoPowerOffMode: UInt8, CaseIterable, Identifiable, Sendable {
-    case offWhenRemoved = 0x00
-    case offAfter5Min = 0x01
-    case offAfter30Min = 0x02
-    case offAfter60Min = 0x03
-    case offAfter180Min = 0x04
-    case doNotTurnOff = 0x11
-
-    public var id: UInt8 { rawValue }
+    public var id: UInt8 { wireByte }
 
     public var displayName: String {
         switch self {
@@ -322,24 +260,25 @@ public enum AutoPowerOffMode: UInt8, CaseIterable, Identifiable, Sendable {
         case .offAfter60Min: return "After 60 min"
         case .offAfter180Min: return "After 3 hours"
         case .doNotTurnOff: return "Do Not Turn Off"
+        case .unknown(let raw): return String(format: "Mode 0x%02X", raw)
         }
     }
 }
 
-/// Additional WH-1000XM6 smart & sound settings.
+/// Additional WH-1000XM6 smart & sound settings. Unsynced fields remain `nil`.
 public struct SmartFeaturesState: Equatable, Sendable {
-    public var dseeExtremeEnabled: Bool
-    public var speakToChatEnabled: Bool
-    public var multipointEnabled: Bool
-    public var pauseWhenTakenOff: Bool
-    public var autoPowerOff: AutoPowerOffMode
+    public var dseeExtremeEnabled: Bool?
+    public var speakToChatEnabled: Bool?
+    public var multipointEnabled: Bool?
+    public var pauseWhenTakenOff: Bool?
+    public var autoPowerOff: AutoPowerOffMode?
 
     public init(
-        dseeExtremeEnabled: Bool = false,
-        speakToChatEnabled: Bool = false,
-        multipointEnabled: Bool = true,
-        pauseWhenTakenOff: Bool = true,
-        autoPowerOff: AutoPowerOffMode = .offWhenRemoved
+        dseeExtremeEnabled: Bool? = nil,
+        speakToChatEnabled: Bool? = nil,
+        multipointEnabled: Bool? = nil,
+        pauseWhenTakenOff: Bool? = nil,
+        autoPowerOff: AutoPowerOffMode? = nil
     ) {
         self.dseeExtremeEnabled = dseeExtremeEnabled
         self.speakToChatEnabled = speakToChatEnabled
@@ -350,16 +289,17 @@ public struct SmartFeaturesState: Equatable, Sendable {
 }
 
 /// Complete domain snapshot of the headset state.
+/// Telemetry and settings start as `nil` until confirmed by the headset (or pending user command).
 public struct HeadsetState: Equatable, Sendable {
     public var deviceName: String?
     public var firmwareVersion: String?
     public var audioCodec: AudioCodec?
     public var battery: BatteryStatus?
-    public var noiseControl: NoiseControlMode
+    public var noiseControl: NoiseControlMode?
     public var lastAmbientLevel: Int
     public var lastFocusOnVoice: Bool
     public var lastAutoAmbient: Bool
-    public var equalizer: EqualizerState
+    public var equalizer: EqualizerState?
     public var smartFeatures: SmartFeaturesState
 
     public init(
@@ -367,11 +307,11 @@ public struct HeadsetState: Equatable, Sendable {
         firmwareVersion: String? = nil,
         audioCodec: AudioCodec? = nil,
         battery: BatteryStatus? = nil,
-        noiseControl: NoiseControlMode = .noiseCanceling,
+        noiseControl: NoiseControlMode? = nil,
         lastAmbientLevel: Int = 15,
         lastFocusOnVoice: Bool = false,
         lastAutoAmbient: Bool = false,
-        equalizer: EqualizerState = EqualizerState(),
+        equalizer: EqualizerState? = nil,
         smartFeatures: SmartFeaturesState = SmartFeaturesState()
     ) {
         self.deviceName = deviceName
@@ -390,8 +330,10 @@ public struct HeadsetState: Equatable, Sendable {
 /// Structured protocol errors — never swallowed silently.
 public enum ProtocolError: Error, Equatable, LocalizedError, Sendable {
     case frameTooShort(actual: Int)
+    case frameTooLarge(maxBytes: Int)
     case invalidDelimiters
     case invalidEscapeSequence(byte: UInt8)
+    case invalidSequenceNumber(UInt8)
     case lengthMismatch(declared: Int, actual: Int)
     case checksumMismatch(expected: UInt8, actual: UInt8)
     case unknownDataType(UInt8)
@@ -402,10 +344,14 @@ public enum ProtocolError: Error, Equatable, LocalizedError, Sendable {
         switch self {
         case .frameTooShort(let actual):
             return "Frame too short (\(actual) bytes)"
+        case .frameTooLarge(let maxBytes):
+            return "Frame exceeded maximum buffer size (\(maxBytes) bytes)"
         case .invalidDelimiters:
             return "Frame missing 0x3E start or 0x3C end delimiter"
         case .invalidEscapeSequence(let byte):
             return String(format: "Invalid escape sequence 0x3D 0x%02X", byte)
+        case .invalidSequenceNumber(let raw):
+            return String(format: "Invalid sequence bit 0x%02X (expected 0 or 1)", raw)
         case .lengthMismatch(let declared, let actual):
             return "Payload length mismatch: header declared \(declared), got \(actual)"
         case .checksumMismatch(let expected, let actual):

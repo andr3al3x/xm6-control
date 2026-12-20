@@ -1,4 +1,5 @@
 import SwiftUI
+import XM6AppCore
 import XM6Protocol
 
 /// Local hover tracker (avoids `@State` macro dependency under CommandLineTools SDK).

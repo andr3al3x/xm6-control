@@ -57,7 +57,7 @@ custom_rules:
 
   no_state_macro_in_ui:
     name: "No @State Macro (CommandLineTools Compatibility)"
-    included: "Sources/XM6Control/.*\\.swift"
+    included: "Sources/(XM6AppCore|XM6Control)/.*\\.swift"
     regex: "^\\s*@State\\b"
     message: "Avoid @State (invokes SwiftUIMacros unavailable in CommandLineTools-only builds); use @ObservedObject or @StateObject."
     severity: error

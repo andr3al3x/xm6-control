@@ -39,7 +39,10 @@ swift test --enable-code-coverage ${SWIFT_BUILD_FLAGS:-} -Xswiftc -warnings-as-e
 # shellcheck disable=SC2086
 BIN_DIR="$(swift build --show-bin-path ${SWIFT_BUILD_FLAGS:-})"
 PROFDATA="$BIN_DIR/codecov/default.profdata"
-TEST_BIN="$BIN_DIR/XM6ProtocolTests.xctest/Contents/MacOS/XM6ProtocolTests"
+TEST_BIN="$BIN_DIR/XM6ControlPackageTests.xctest/Contents/MacOS/XM6ControlPackageTests"
+if [[ ! -f "$TEST_BIN" ]]; then
+  TEST_BIN="$BIN_DIR/XM6ProtocolTests.xctest/Contents/MacOS/XM6ProtocolTests"
+fi
 
 if [[ -f "$PROFDATA" && -f "$TEST_BIN" ]]; then
   COV_REPORT="$(xcrun llvm-cov report "$TEST_BIN" -instr-profile="$PROFDATA" Sources/XM6Protocol)"
