@@ -49,10 +49,11 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
     public var onDataReceived: ((Data) -> Void)?
     public var onDisconnected: ((String?) -> Void)?
 
+    // periphery:ignore - retains active IOBluetoothDevice for the lifetime of the RFCOMM channel
     private var activeDevice: IOBluetoothDevice?
     private var rfcommChannel: IOBluetoothRFCOMMChannel?
 
-    public override init() {
+    override public init() {
         super.init()
     }
 

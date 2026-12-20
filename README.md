@@ -23,7 +23,10 @@ See [AGENTS.md](AGENTS.md) for the full module map, dependency invariants, and p
 ## Build, Verify & Run
 
 ```bash
-# Run full verification gate (boundaries, complexity, swift-format lint, tests & release build with warnings-as-errors)
+# Install SwiftLint & Periphery (via mise)
+mise install
+
+# Run full verification gate (SwiftLint, swift-format, tests + llvm-cov coverage, Periphery dead-code scan, release build)
 ./scripts/verify.sh
 
 # Auto-format Swift sources

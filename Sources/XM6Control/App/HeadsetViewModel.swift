@@ -5,7 +5,6 @@ import XM6Protocol
 
 public struct ProtocolLogEntry: Identifiable, Sendable {
     public let id = UUID()
-    public let timestamp: Date
     public let direction: LogDirection
     public let summary: String
     public let hex: String
@@ -127,8 +126,158 @@ public final class HeadsetViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Headset Controls
+    public func clearLogs() {
+        logs.removeAll()
+    }
 
+    public func copyLogsToPasteboard() {
+        let text = logs.map { entry in
+            entry.hex.isEmpty
+                ? "[\(entry.direction.rawValue)] \(entry.summary)"
+                : "[\(entry.direction.rawValue)] \(entry.summary) | \(entry.hex)"
+        }.joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    // MARK: - Menu Bar Display Helpers
+
+    public var menuBarIconName: String {
+        guard connectionState.isConnected else {
+            return "headphones"
+        }
+        switch headsetState.noiseControl {
+        case .noiseCanceling:
+            return "waveform.slash"
+        case .ambientSound:
+            return "ear.and.waveform"
+        case .off:
+            return "headphones"
+        }
+    }
+
+    public var menuBarAccessibilityLabel: String {
+        guard connectionState.isConnected else {
+            return "XM6Control — Disconnected"
+        }
+        let mode: String
+        switch headsetState.noiseControl {
+        case .noiseCanceling: mode = "Noise Canceling"
+        case .ambientSound: mode = "Ambient Sound"
+        case .off: mode = "Noise Control Off"
+        }
+        if let battery = headsetState.battery {
+            return "WH-1000XM6 — \(mode), \(battery.level)%"
+        }
+        return "WH-1000XM6 — \(mode)"
+    }
+
+    // MARK: - Internal Transport & Session Wiring
+
+    private func bindTransportCallbacks() {
+        transport.onDataReceived = { [weak self] data in
+            guard let self else { return }
+            let effects = self.session.receive(data)
+            self.process(effects)
+        }
+
+        transport.onDisconnected = { [weak self] reason in
+            guard let self else { return }
+            self.connectTask?.cancel()
+            self.ackTimeoutTask?.cancel()
+            self.batteryPollTask?.cancel()
+            self.ambientDebounceTask?.cancel()
+            self.session.reset()
+            self.connectionState = .disconnected
+            self.headsetState.battery = nil
+            self.headsetState.audioCodec = nil
+            self.showPowerOffConfirm = false
+            if let reason {
+                self.appendLog(direction: .info, summary: reason, hex: "")
+            }
+        }
+    }
+
+    private func disconnectInternal(updateState: Bool) {
+        ackTimeoutTask?.cancel()
+        batteryPollTask?.cancel()
+        ambientDebounceTask?.cancel()
+        transport.disconnect()
+        session.reset()
+        showPowerOffConfirm = false
+        if updateState {
+            connectionState = .disconnected
+            headsetState.battery = nil
+            headsetState.audioCodec = nil
+        }
+    }
+
+    private func sendCommands(_ commands: [OutgoingCommand]) {
+        let effects = session.enqueue(commands)
+        process(effects)
+    }
+
+    private func process(_ effects: [SessionEffect]) {
+        for effect in effects {
+            switch effect {
+            case .sendWireData(let data, _):
+                do {
+                    try transport.send(data)
+                } catch {
+                    appendLog(direction: .info, summary: "TX error: \(error.localizedDescription)", hex: data.hexString)
+                }
+
+            case .receivedEvent:
+                headsetState = session.state
+                if let name = headsetState.deviceName, connectionState.isConnected {
+                    connectionState = .connected(deviceName: name)
+                }
+
+            case .protocolError(let error):
+                appendLog(direction: .info, summary: "Protocol: \(error.localizedDescription)", hex: "")
+
+            case .log(let direction, let hex, let summary):
+                appendLog(direction: direction, summary: summary, hex: hex)
+            }
+        }
+
+        scheduleAckTimerIfNeeded()
+    }
+
+    private func scheduleAckTimerIfNeeded() {
+        ackTimeoutTask?.cancel()
+        guard session.inFlight != nil else { return }
+        ackTimeoutTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: self.ackTimeoutNanoseconds)
+            guard !Task.isCancelled else { return }
+            let effects = self.session.handleAckTimeout()
+            self.process(effects)
+        }
+    }
+
+    private func startBatteryPolling() {
+        batteryPollTask?.cancel()
+        batteryPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000) // every 60s
+                guard !Task.isCancelled, let self, self.connectionState.isConnected else { break }
+                self.sendCommands([.getBattery])
+            }
+        }
+    }
+
+    private func appendLog(direction: LogDirection, summary: String, hex: String) {
+        logs.append(ProtocolLogEntry(direction: direction, summary: summary, hex: hex))
+        if logs.count > maxLogEntries {
+            logs.removeFirst(logs.count - maxLogEntries)
+        }
+    }
+}
+
+// MARK: - Headset Controls
+
+extension HeadsetViewModel {
     public func setNoiseControlKind(_ kind: NoiseControlKind) {
         let mode: NoiseControlMode
         switch kind {
@@ -283,153 +432,5 @@ public final class HeadsetViewModel: ObservableObject {
     public func powerOffHeadset() {
         guard connectionState.isConnected else { return }
         sendCommands([.powerOff])
-    }
-
-    public func clearLogs() {
-        logs.removeAll()
-    }
-
-    public func copyLogsToPasteboard() {
-        let text = logs.map { entry in
-            entry.hex.isEmpty
-                ? "[\(entry.direction.rawValue)] \(entry.summary)"
-                : "[\(entry.direction.rawValue)] \(entry.summary) | \(entry.hex)"
-        }.joined(separator: "\n")
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    // MARK: - Menu Bar Display Helpers
-
-    public var menuBarIconName: String {
-        guard connectionState.isConnected else {
-            return "headphones"
-        }
-        switch headsetState.noiseControl {
-        case .noiseCanceling:
-            return "waveform.slash"
-        case .ambientSound:
-            return "ear.and.waveform"
-        case .off:
-            return "headphones"
-        }
-    }
-
-    public var menuBarAccessibilityLabel: String {
-        guard connectionState.isConnected else {
-            return "XM6Control — Disconnected"
-        }
-        let mode: String
-        switch headsetState.noiseControl {
-        case .noiseCanceling: mode = "Noise Canceling"
-        case .ambientSound: mode = "Ambient Sound"
-        case .off: mode = "Noise Control Off"
-        }
-        if let battery = headsetState.battery {
-            return "WH-1000XM6 — \(mode), \(battery.level)%"
-        }
-        return "WH-1000XM6 — \(mode)"
-    }
-
-    // MARK: - Internal Transport & Session Wiring
-
-    private func bindTransportCallbacks() {
-        transport.onDataReceived = { [weak self] data in
-            guard let self else { return }
-            let effects = self.session.receive(data)
-            self.process(effects)
-        }
-
-        transport.onDisconnected = { [weak self] reason in
-            guard let self else { return }
-            self.connectTask?.cancel()
-            self.ackTimeoutTask?.cancel()
-            self.batteryPollTask?.cancel()
-            self.ambientDebounceTask?.cancel()
-            self.session.reset()
-            self.connectionState = .disconnected
-            self.headsetState.battery = nil
-            self.headsetState.audioCodec = nil
-            self.showPowerOffConfirm = false
-            if let reason {
-                self.appendLog(direction: .info, summary: reason, hex: "")
-            }
-        }
-    }
-
-    private func disconnectInternal(updateState: Bool) {
-        ackTimeoutTask?.cancel()
-        batteryPollTask?.cancel()
-        ambientDebounceTask?.cancel()
-        transport.disconnect()
-        session.reset()
-        showPowerOffConfirm = false
-        if updateState {
-            connectionState = .disconnected
-            headsetState.battery = nil
-            headsetState.audioCodec = nil
-        }
-    }
-
-    private func sendCommands(_ commands: [OutgoingCommand]) {
-        let effects = session.enqueue(commands)
-        process(effects)
-    }
-
-    private func process(_ effects: [SessionEffect]) {
-        for effect in effects {
-            switch effect {
-            case .sendWireData(let data, _):
-                do {
-                    try transport.send(data)
-                } catch {
-                    appendLog(direction: .info, summary: "TX error: \(error.localizedDescription)", hex: data.hexString)
-                }
-
-            case .receivedEvent:
-                headsetState = session.state
-                if let name = headsetState.deviceName, connectionState.isConnected {
-                    connectionState = .connected(deviceName: name)
-                }
-
-            case .protocolError(let error):
-                appendLog(direction: .info, summary: "Protocol: \(error.localizedDescription)", hex: "")
-
-            case .log(let direction, let hex, let summary):
-                appendLog(direction: direction, summary: summary, hex: hex)
-            }
-        }
-
-        scheduleAckTimerIfNeeded()
-    }
-
-    private func scheduleAckTimerIfNeeded() {
-        ackTimeoutTask?.cancel()
-        guard session.inFlight != nil else { return }
-        ackTimeoutTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(nanoseconds: self.ackTimeoutNanoseconds)
-            guard !Task.isCancelled else { return }
-            let effects = self.session.handleAckTimeout()
-            self.process(effects)
-        }
-    }
-
-    private func startBatteryPolling() {
-        batteryPollTask?.cancel()
-        batteryPollTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 60_000_000_000) // every 60s
-                guard !Task.isCancelled, let self, self.connectionState.isConnected else { break }
-                self.sendCommands([.getBattery])
-            }
-        }
-    }
-
-    private func appendLog(direction: LogDirection, summary: String, hex: String) {
-        logs.append(ProtocolLogEntry(timestamp: Date(), direction: direction, summary: summary, hex: hex))
-        if logs.count > maxLogEntries {
-            logs.removeFirst(logs.count - maxLogEntries)
-        }
     }
 }

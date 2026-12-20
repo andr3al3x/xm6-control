@@ -68,16 +68,6 @@ public enum ConnectionState: Equatable, Sendable {
         default: return false
         }
     }
-
-    public var statusLabel: String {
-        switch self {
-        case .disconnected: return "Disconnected"
-        case .connecting(let name): return "Connecting to \(name)…"
-        case .handshaking(let name): return "Syncing \(name)…"
-        case .connected(let name): return name
-        case .failed(let reason): return "Error: \(reason)"
-        }
-    }
 }
 
 /// Noise Control mode — invalid combinations are unrepresentable.
@@ -363,7 +353,6 @@ public struct SmartFeaturesState: Equatable, Sendable {
 public struct HeadsetState: Equatable, Sendable {
     public var deviceName: String?
     public var firmwareVersion: String?
-    public var protocolVersion: UInt32?
     public var audioCodec: AudioCodec?
     public var battery: BatteryStatus?
     public var noiseControl: NoiseControlMode
@@ -376,7 +365,6 @@ public struct HeadsetState: Equatable, Sendable {
     public init(
         deviceName: String? = nil,
         firmwareVersion: String? = nil,
-        protocolVersion: UInt32? = nil,
         audioCodec: AudioCodec? = nil,
         battery: BatteryStatus? = nil,
         noiseControl: NoiseControlMode = .noiseCanceling,
@@ -388,7 +376,6 @@ public struct HeadsetState: Equatable, Sendable {
     ) {
         self.deviceName = deviceName
         self.firmwareVersion = firmwareVersion
-        self.protocolVersion = protocolVersion
         self.audioCodec = audioCodec
         self.battery = battery
         self.noiseControl = noiseControl

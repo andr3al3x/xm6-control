@@ -1,0 +1,5 @@
+retain_public: false
+retain_objc_accessible: true
+disable_redundant_public_analysis: true
+strict: true
+quiet: true

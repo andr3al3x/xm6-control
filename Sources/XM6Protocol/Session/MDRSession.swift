@@ -69,10 +69,6 @@ public struct MDRSession: Sendable {
         return flushNextIfIdle()
     }
 
-    public mutating func enqueue(_ command: OutgoingCommand) -> [SessionEffect] {
-        enqueue([command])
-    }
-
     /// Feeds raw RFCOMM bytes into the parser, processes ACKs and incoming events,
     /// and returns all wire responses and state updates to execute.
     public mutating func receive(_ rawBytes: Data) -> [SessionEffect] {
@@ -185,8 +181,8 @@ public struct MDRSession: Sendable {
 
     private mutating func apply(_ event: IncomingEvent) {
         switch event {
-        case .protocolInfo(let version):
-            state.protocolVersion = version
+        case .protocolInfo:
+            break
         case .deviceModelName(let name):
             if !name.isEmpty { state.deviceName = name }
         case .firmwareVersion(let version):

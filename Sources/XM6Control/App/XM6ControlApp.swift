@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let viewModel = HeadsetViewModel()
+    // periphery:ignore - retains NSStatusItem controller for the lifetime of the app
     private var statusBarController: StatusBarController?
 
     static func main() {

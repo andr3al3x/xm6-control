@@ -18,10 +18,9 @@ Unidirectional dependency graph: `XM6Control` → `XM6Protocol` (and `XM6Protoco
 
 ## Commands
 
-- **Full verification gate**: `./scripts/verify.sh` (boundaries, `@State` guard, complexity/size limits, `swift format lint --strict`, `swift test -Xswiftc -warnings-as-errors`, release build)
+- **Install tools**: `mise install` (`swiftlint`, `periphery` declared in `mise.toml`)
+- **Full verification gate**: `./scripts/verify.sh` (`SwiftLint` AST complexity/safety/boundaries, Apple `swift format lint --strict`, `swift test --enable-code-coverage -Xswiftc -warnings-as-errors` + `llvm-cov` >= 65% on `XM6Protocol`, `Periphery` dead-code scan, release build)
 - **Auto-format**: `swift format format --in-place --configuration .swift-format -r -p Sources Tests`
-- **Lint (strict)**: `swift format lint --strict --configuration .swift-format -r -p Sources Tests`
-- **Complexity check**: `python3 scripts/complexity_check.py`
 - **Test (full)**: `swift test`
 - **Package `.app` bundle**: `./scripts/bundle.sh`
 - **Launch app**: `open build/XM6Control.app`

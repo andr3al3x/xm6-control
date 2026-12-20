@@ -1,0 +1,63 @@
+included:
+  - Sources
+  - Tests
+
+excluded:
+  - .build
+  - build
+
+# Defer formatting/whitespace rules to Apple's `swift format` (.swift-format)
+disabled_rules:
+  - trailing_comma
+  - opening_brace
+  - vertical_whitespace
+  - trailing_whitespace
+  - line_length
+  - identifier_name
+
+opt_in_rules:
+  - empty_count
+  - empty_string
+  - explicit_init
+  - fatal_error_message
+  - first_where
+  - force_unwrapping
+  - modifier_order
+  - redundant_nil_coalescing
+  - sorted_first_last
+  - unneeded_parentheses_in_closure_argument
+
+cyclomatic_complexity:
+  warning: 20
+  error: 22
+
+function_body_length:
+  warning: 100
+  error: 120
+
+type_body_length:
+  warning: 350
+  error: 450
+
+file_length:
+  warning: 450
+  error: 550
+
+nesting:
+  type_level: 2
+  function_level: 3
+
+custom_rules:
+  no_platform_imports_in_protocol:
+    name: "Pure XM6Protocol Boundary"
+    included: "Sources/XM6Protocol/.*\\.swift"
+    regex: "^import\\s+(IOBluetooth|AppKit|SwiftUI|ServiceManagement)\\b"
+    message: "Sources/XM6Protocol must remain pure Swift with zero platform/UI framework imports."
+    severity: error
+
+  no_state_macro_in_ui:
+    name: "No @State Macro (CommandLineTools Compatibility)"
+    included: "Sources/XM6Control/.*\\.swift"
+    regex: "^\\s*@State\\b"
+    message: "Avoid @State (invokes SwiftUIMacros unavailable in CommandLineTools-only builds); use @ObservedObject or @StateObject."
+    severity: error
