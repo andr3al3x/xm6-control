@@ -16,7 +16,8 @@ enum MenuBarIconRenderer {
         let height: CGFloat = 18
         let size = NSSize(width: totalWidth, height: height)
 
-        let symbolTint: NSColor = colorScheme == .dark
+        let symbolTint: NSColor =
+            colorScheme == .dark
             ? NSColor.white.withAlphaComponent(isConnected ? 0.95 : 0.65)
             : NSColor.black.withAlphaComponent(isConnected ? 0.90 : 0.55)
 
@@ -25,7 +26,8 @@ enum MenuBarIconRenderer {
             let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
                 .applying(NSImage.SymbolConfiguration(hierarchicalColor: symbolTint))
             if let symbol = NSImage(systemSymbolName: iconName, accessibilityDescription: nil)?
-                .withSymbolConfiguration(config) {
+                .withSymbolConfiguration(config)
+            {
                 let symSize = symbol.size
                 let symX = (18.0 - symSize.width) / 2.0
                 let symY = (height - symSize.height) / 2.0
@@ -37,7 +39,8 @@ enum MenuBarIconRenderer {
                 let trackRect = NSRect(x: 20.5, y: 2.5, width: 4.5, height: 13.0)
                 let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: 2.25, yRadius: 2.25)
 
-                let trackFill = colorScheme == .dark
+                let trackFill =
+                    colorScheme == .dark
                     ? NSColor.white.withAlphaComponent(0.18)
                     : NSColor.black.withAlphaComponent(0.14)
                 trackFill.setFill()
@@ -72,7 +75,8 @@ enum MenuBarIconRenderer {
 
                 NSGraphicsContext.restoreGraphicsState()
 
-                let borderColor = colorScheme == .dark
+                let borderColor =
+                    colorScheme == .dark
                     ? NSColor.white.withAlphaComponent(0.28)
                     : NSColor.black.withAlphaComponent(0.22)
                 borderColor.setStroke()

@@ -51,7 +51,7 @@ public struct MDRSession: Sendable {
         .getSpeakToChat,
         .getMultipoint,
         .getPauseWhenRemoved,
-        .getAutoPowerOff
+        .getAutoPowerOff,
     ]
 
     /// Resets framing, sequence counters, and queues on a fresh connection.
@@ -83,7 +83,8 @@ public struct MDRSession: Sendable {
             switch result {
             case .failure(let error):
                 effects.append(.protocolError(error))
-                effects.append(.log(direction: .info, hex: rawBytes.hexString, summary: "Decode error: \(error.localizedDescription)"))
+                effects.append(
+                    .log(direction: .info, hex: rawBytes.hexString, summary: "Decode error: \(error.localizedDescription)"))
 
             case .success(let frame):
                 effects.append(contentsOf: handleFrame(frame))
@@ -100,10 +101,12 @@ public struct MDRSession: Sendable {
         if current.retriesRemaining > 0 {
             current.retriesRemaining -= 1
             inFlight = current
-            let summary = String(format: "Retry cmd 0x%02X (seq=%d, left=%d)", current.command.commandByte, current.frame.sequenceNumber, current.retriesRemaining)
+            let summary = String(
+                format: "Retry cmd 0x%02X (seq=%d, left=%d)", current.command.commandByte, current.frame.sequenceNumber,
+                current.retriesRemaining)
             return [
                 .log(direction: .tx, hex: current.wireData.hexString, summary: summary),
-                .sendWireData(current.wireData, description: summary)
+                .sendWireData(current.wireData, description: summary),
             ]
         } else {
             let timedOutCmd = current.command.commandByte
@@ -112,7 +115,7 @@ public struct MDRSession: Sendable {
             txSequence = (txSequence ^ 0x01) & 0x01
             var effects: [SessionEffect] = [
                 .protocolError(.ackTimeout(command: timedOutCmd)),
-                .log(direction: .info, hex: "", summary: String(format: "ACK timeout for 0x%02X; advancing queue", timedOutCmd))
+                .log(direction: .info, hex: "", summary: String(format: "ACK timeout for 0x%02X; advancing queue", timedOutCmd)),
             ]
             effects.append(contentsOf: flushNextIfIdle())
             return effects
@@ -150,7 +153,8 @@ public struct MDRSession: Sendable {
             effects.append(.receivedEvent(event))
         } catch let error as ProtocolError {
             effects.append(.protocolError(error))
-            effects.append(.log(direction: .rx, hex: frame.payload.hexString, summary: "Payload error: \(error.localizedDescription)"))
+            effects.append(
+                .log(direction: .rx, hex: frame.payload.hexString, summary: "Payload error: \(error.localizedDescription)"))
         } catch {
             effects.append(.log(direction: .rx, hex: frame.payload.hexString, summary: "Unexpected decode error"))
         }
@@ -175,7 +179,7 @@ public struct MDRSession: Sendable {
         let summary = String(format: "CMD 0x%02X (seq=%d, %dB)", nextCommand.commandByte, txSequence, payload.count)
         return [
             .log(direction: .tx, hex: wire.hexString, summary: summary),
-            .sendWireData(wire, description: summary)
+            .sendWireData(wire, description: summary),
         ]
     }
 
@@ -219,8 +223,8 @@ public struct MDRSession: Sendable {
     }
 }
 
-public extension Data {
-    var hexString: String {
+extension Data {
+    public var hexString: String {
         map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 }

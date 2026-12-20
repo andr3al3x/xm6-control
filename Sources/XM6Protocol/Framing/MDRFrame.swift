@@ -95,12 +95,11 @@ public struct MDRFrame: Equatable, Sendable {
         }
 
         // Minimum unescaped inner length: type(1) + seq(1) + len(4) + checksum(1) = 7
-        guard inner.count >= 7 else {
+        guard inner.count >= 7, let receivedChecksum = inner.last else {
             throw ProtocolError.frameTooShort(actual: inner.count)
         }
 
         let bodyWithoutChecksum = inner.dropLast()
-        let receivedChecksum = inner.last!
         let expectedChecksum = computeChecksum(bodyWithoutChecksum)
         guard receivedChecksum == expectedChecksum else {
             throw ProtocolError.checksumMismatch(expected: expectedChecksum, actual: receivedChecksum)
@@ -116,9 +115,9 @@ public struct MDRFrame: Equatable, Sendable {
         let lenStart = inner.index(inner.startIndex, offsetBy: 2)
         let declaredLength = Int(
             (UInt32(inner[lenStart]) << 24)
-            | (UInt32(inner[inner.index(lenStart, offsetBy: 1)]) << 16)
-            | (UInt32(inner[inner.index(lenStart, offsetBy: 2)]) << 8)
-            | UInt32(inner[inner.index(lenStart, offsetBy: 3)])
+                | (UInt32(inner[inner.index(lenStart, offsetBy: 1)]) << 16)
+                | (UInt32(inner[inner.index(lenStart, offsetBy: 2)]) << 8)
+                | UInt32(inner[inner.index(lenStart, offsetBy: 3)])
         )
 
         let payloadStart = inner.index(inner.startIndex, offsetBy: 6)

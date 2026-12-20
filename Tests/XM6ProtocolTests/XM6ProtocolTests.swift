@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import XM6Protocol
 
 @Suite("MDR Framing & Stream Parser")
@@ -72,7 +73,8 @@ struct MDRCommandTests {
         let setAncXM6 = OutgoingCommand.setNoiseControl(.noiseCanceling).encodePayload()
         #expect(setAncXM6 == Data([0x68, 0x19, 0x01, 0x01, 0x00, 0x00, 0x0F, 0x00, 0x00]))
 
-        let setAmbientXM6 = OutgoingCommand.setNoiseControl(.ambientSound(level: 14, focusOnVoice: true, autoAmbient: true)).encodePayload()
+        let setAmbientXM6 = OutgoingCommand.setNoiseControl(.ambientSound(level: 14, focusOnVoice: true, autoAmbient: true))
+            .encodePayload()
         #expect(setAmbientXM6 == Data([0x68, 0x19, 0x01, 0x01, 0x01, 0x01, 14, 0x01, 0x00]))
 
         let setOffXM6 = OutgoingCommand.setNoiseControl(.off).encodePayload()
@@ -84,7 +86,8 @@ struct MDRCommandTests {
 
         // XM6 Ambient frame: 69 19 01 01 01 01 0F 01 00
         let ntfyAmbientXM6 = try MDRPayloadDecoder.decode(Data([0x69, 0x19, 0x01, 0x01, 0x01, 0x01, 0x0F, 0x01, 0x00]))
-        #expect(ntfyAmbientXM6 == .noiseControl(.ambientSound(level: 15, focusOnVoice: true, autoAmbient: true), inquiredType: 0x19))
+        #expect(
+            ntfyAmbientXM6 == .noiseControl(.ambientSound(level: 15, focusOnVoice: true, autoAmbient: true), inquiredType: 0x19))
 
         // Real captured XM6 Off frame: 67 19 01 00 00 00 0F 00 00
         let retOffXM6 = try MDRPayloadDecoder.decode(Data([0x67, 0x19, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x00, 0x00]))

@@ -29,7 +29,9 @@ public enum TransportError: Error, LocalizedError {
         case .bluetoothUnavailable:
             return "Bluetooth controller is unavailable or powered off."
         case .rfcommOpenFailed(let code):
-            return String(format: "Failed to open RFCOMM channel (IOReturn 0x%08X). Ensure the headset is powered on and connected.", UInt32(bitPattern: code))
+            return String(
+                format: "Failed to open RFCOMM channel (IOReturn 0x%08X). Ensure the headset is powered on and connected.",
+                UInt32(bitPattern: code))
         case .channelNotOpen:
             return "RFCOMM channel is not open."
         case .payloadTooLarge(let count):
@@ -59,7 +61,8 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
             return []
         }
 
-        return rawDevices
+        return
+            rawDevices
             .compactMap { device -> BluetoothDeviceInfo? in
                 guard let address = device.addressString, !address.isEmpty else { return nil }
                 let name = device.nameOrAddress ?? address
@@ -139,7 +142,8 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
 
         for uuidString in SonyBluetoothConstants.candidateServiceUUIDs {
             guard let sdpUUID = makeSDPUUID(from: uuidString),
-                  let serviceRecord = device.getServiceRecord(for: sdpUUID) else {
+                let serviceRecord = device.getServiceRecord(for: sdpUUID)
+            else {
                 continue
             }
 

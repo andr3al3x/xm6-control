@@ -51,7 +51,8 @@ public final class HeadsetViewModel: ObservableObject {
     public func refreshPairedDevices() {
         pairedDevices = transport.pairedDevices()
         if selectedDevice == nil || !pairedDevices.contains(where: { $0.id == selectedDevice?.id }) {
-            selectedDevice = pairedDevices.first(where: { $0.isLikelyXM6 })
+            selectedDevice =
+                pairedDevices.first(where: { $0.isLikelyXM6 })
                 ?? pairedDevices.first(where: { $0.isLikelySonyHeadset })
                 ?? pairedDevices.first
         }
@@ -110,7 +111,7 @@ public final class HeadsetViewModel: ObservableObject {
             .getSpeakToChat,
             .getMultipoint,
             .getPauseWhenRemoved,
-            .getAutoPowerOff
+            .getAutoPowerOff,
         ])
     }
 
@@ -222,8 +223,9 @@ public final class HeadsetViewModel: ObservableObject {
 
     public func setEqualizerBand(index: Int, gain: Int) {
         guard connectionState.isConnected,
-              index >= 0,
-              index < EqualizerState.bandCount else { return }
+            index >= 0,
+            index < EqualizerState.bandCount
+        else { return }
         let clamped = EqualizerState.clampedGain(gain)
         headsetState.equalizer.bands[index] = clamped
         if !headsetState.equalizer.preset.isCustom {

@@ -20,11 +20,14 @@ See [AGENTS.md](AGENTS.md) for the full module map, dependency invariants, and p
 - `Sources/XM6Control`: macOS app target with `@MainActor`-isolated `IOBluetoothRFCOMMTransport`, `StatusBarController` (`NSStatusItem` + `NSPopover` + `NSMenu`), `HeadsetViewModel`, `LaunchAtLoginService`, and modular Control Center SwiftUI views.
 - `Tests/XM6ProtocolTests`: Swift Testing unit test suite covering framing, stream parsing, codecs, curated EQ profiles, and ARQ state transitions.
 
-## Build, Test & Run
+## Build, Verify & Run
 
 ```bash
-# Run protocol unit tests
-swift test
+# Run full verification gate (boundaries, complexity, swift-format lint, tests & release build with warnings-as-errors)
+./scripts/verify.sh
+
+# Auto-format Swift sources
+swift format format --in-place --configuration .swift-format -r -p Sources Tests
 
 # Build and package as a standalone macOS .app bundle
 ./scripts/bundle.sh

@@ -12,7 +12,7 @@ public enum SonyBluetoothConstants {
     public static let candidateServiceUUIDs: [String] = [
         xm6ServiceUUID,
         mdrV2ServiceUUID,
-        mdrLegacyServiceUUID
+        mdrLegacyServiceUUID,
     ]
 
     /// Standard RFCOMM channel for WH-1000XM6 control stream when SDP omits or differs.
@@ -205,7 +205,7 @@ public enum EQPreset: UInt8, CaseIterable, Identifiable, Sendable {
 /// Gains are represented in signed steps (-6...+6), encoded as 0...12 on the wire.
 public struct EqualizerState: Equatable, Sendable {
     public static let bandLabels: [String] = [
-        "31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"
+        "31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
     ]
     public static let bandCount = 10
     public static let minGain = -6
@@ -309,7 +309,7 @@ public struct CuratedEQProfile: Identifiable, Equatable, Sendable {
             subtitle: "Uncolored 0 dB baseline",
             iconName: "minus",
             bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-        )
+        ),
     ]
 }
 

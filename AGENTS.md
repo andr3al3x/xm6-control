@@ -18,11 +18,13 @@ Unidirectional dependency graph: `XM6Control` → `XM6Protocol` (and `XM6Protoco
 
 ## Commands
 
+- **Full verification gate**: `./scripts/verify.sh` (boundaries, `@State` guard, complexity/size limits, `swift format lint --strict`, `swift test -Xswiftc -warnings-as-errors`, release build)
+- **Auto-format**: `swift format format --in-place --configuration .swift-format -r -p Sources Tests`
+- **Lint (strict)**: `swift format lint --strict --configuration .swift-format -r -p Sources Tests`
+- **Complexity check**: `python3 scripts/complexity_check.py`
 - **Test (full)**: `swift test`
-- **Build (release)**: `swift build -c release`
 - **Package `.app` bundle**: `./scripts/bundle.sh`
 - **Launch app**: `open build/XM6Control.app`
-- **Boundary check**: `! grep -rnE "import (IOBluetooth|AppKit|SwiftUI|ServiceManagement)" Sources/XM6Protocol`
 
 ## Project-Specific Invariants
 

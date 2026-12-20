@@ -6,7 +6,7 @@ struct EqualizerTabView: View {
 
     private let columns = [
         GridItem(.flexible(), spacing: 6),
-        GridItem(.flexible(), spacing: 6)
+        GridItem(.flexible(), spacing: 6),
     ]
 
     var body: some View {
@@ -17,10 +17,13 @@ struct EqualizerTabView: View {
                         SectionCaption(title: "10-Band Equalizer")
                         Spacer()
 
-                        Picker("EQ Preset", selection: Binding(
-                            get: { viewModel.headsetState.equalizer.preset },
-                            set: { viewModel.setEqualizerPreset($0) }
-                        )) {
+                        Picker(
+                            "EQ Preset",
+                            selection: Binding(
+                                get: { viewModel.headsetState.equalizer.preset },
+                                set: { viewModel.setEqualizerPreset($0) }
+                            )
+                        ) {
                             ForEach(EQPreset.allCases) { preset in
                                 Text(preset.displayName).tag(preset)
                             }

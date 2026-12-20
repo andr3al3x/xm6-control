@@ -68,10 +68,13 @@ struct SystemTabView: View {
                         Label("Auto Power Off", systemImage: "timer")
                             .font(.system(size: 12.5, weight: .medium))
                         Spacer()
-                        Picker("Auto Power Off", selection: Binding(
-                            get: { viewModel.headsetState.smartFeatures.autoPowerOff },
-                            set: { viewModel.setAutoPowerOff($0) }
-                        )) {
+                        Picker(
+                            "Auto Power Off",
+                            selection: Binding(
+                                get: { viewModel.headsetState.smartFeatures.autoPowerOff },
+                                set: { viewModel.setAutoPowerOff($0) }
+                            )
+                        ) {
                             ForEach(AutoPowerOffMode.allCases) { mode in
                                 Text(mode.displayName).tag(mode)
                             }

@@ -77,7 +77,8 @@ final class StatusBarController: NSObject {
             return
         }
 
-        let isRightClick = event.type == .rightMouseUp
+        let isRightClick =
+            event.type == .rightMouseUp
             || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
 
         if isRightClick {
@@ -113,35 +114,40 @@ final class StatusBarController: NSObject {
 
         if viewModel.connectionState.isConnected {
             // Noise Control quick actions
-            menu.addItem(makeActionItem(
-                title: "Noise Canceling (ANC)",
-                action: #selector(selectANC),
-                checked: viewModel.headsetState.noiseControl.kind == .noiseCanceling
-            ))
-            menu.addItem(makeActionItem(
-                title: "Ambient Sound",
-                action: #selector(selectAmbient),
-                checked: viewModel.headsetState.noiseControl.kind == .ambientSound
-            ))
-            menu.addItem(makeActionItem(
-                title: "Noise Control Off",
-                action: #selector(selectOff),
-                checked: viewModel.headsetState.noiseControl.kind == .off
-            ))
+            menu.addItem(
+                makeActionItem(
+                    title: "Noise Canceling (ANC)",
+                    action: #selector(selectANC),
+                    checked: viewModel.headsetState.noiseControl.kind == .noiseCanceling
+                ))
+            menu.addItem(
+                makeActionItem(
+                    title: "Ambient Sound",
+                    action: #selector(selectAmbient),
+                    checked: viewModel.headsetState.noiseControl.kind == .ambientSound
+                ))
+            menu.addItem(
+                makeActionItem(
+                    title: "Noise Control Off",
+                    action: #selector(selectOff),
+                    checked: viewModel.headsetState.noiseControl.kind == .off
+                ))
 
             menu.addItem(.separator())
 
             // Quick feature toggles
-            menu.addItem(makeActionItem(
-                title: "DSEE Extreme",
-                action: #selector(toggleDSEE),
-                checked: viewModel.headsetState.smartFeatures.dseeExtremeEnabled
-            ))
-            menu.addItem(makeActionItem(
-                title: "Speak-to-Chat",
-                action: #selector(toggleSpeakToChat),
-                checked: viewModel.headsetState.smartFeatures.speakToChatEnabled
-            ))
+            menu.addItem(
+                makeActionItem(
+                    title: "DSEE Extreme",
+                    action: #selector(toggleDSEE),
+                    checked: viewModel.headsetState.smartFeatures.dseeExtremeEnabled
+                ))
+            menu.addItem(
+                makeActionItem(
+                    title: "Speak-to-Chat",
+                    action: #selector(toggleSpeakToChat),
+                    checked: viewModel.headsetState.smartFeatures.speakToChatEnabled
+                ))
 
             // Curated EQ Profiles submenu
             let eqSubmenu = NSMenu()
@@ -154,7 +160,8 @@ final class StatusBarController: NSObject {
                 item.target = self
                 item.representedObject = profile.id
                 if viewModel.headsetState.equalizer.preset.isCustom
-                    && viewModel.headsetState.equalizer.bands == profile.bands {
+                    && viewModel.headsetState.equalizer.bands == profile.bands
+                {
                     item.state = .on
                 }
                 eqSubmenu.addItem(item)
@@ -236,7 +243,8 @@ final class StatusBarController: NSObject {
 
     @objc private func selectCuratedEQ(_ sender: NSMenuItem) {
         guard let profileID = sender.representedObject as? String,
-              let profile = CuratedEQProfile.xm6Profiles.first(where: { $0.id == profileID }) else {
+            let profile = CuratedEQProfile.xm6Profiles.first(where: { $0.id == profileID })
+        else {
             return
         }
         viewModel.applyCuratedEQProfile(profile)
