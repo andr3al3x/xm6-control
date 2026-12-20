@@ -159,6 +159,7 @@ public final class HeadsetConnection: ObservableObject {
             .getDSEE,
             .getSpeakToChat,
             .getMultipoint,
+            .getConnectedDevices,
             .getPauseWhenRemoved,
             .getAutoPowerOff,
         ])

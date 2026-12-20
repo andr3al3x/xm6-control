@@ -72,6 +72,7 @@ public struct MDRSession: Sendable {
         .getDSEE,
         .getSpeakToChat,
         .getMultipoint,
+        .getConnectedDevices,
         .getPauseWhenRemoved,
         .getAutoPowerOff,
     ]
@@ -228,7 +229,7 @@ public struct MDRSession: Sendable {
         }
         lastReceivedSequence = frame.sequenceNumber
 
-        guard frame.dataType == .dataMdr else {
+        guard frame.dataType == .dataMdr || frame.dataType == .dataMdrNo2 else {
             effects.append(
                 .log(
                     direction: .rx,
@@ -241,7 +242,10 @@ public struct MDRSession: Sendable {
 
         let previousState = state
         do {
-            let event = try MDRPayloadDecoder.decode(frame.payload)
+            let event =
+                frame.dataType == .dataMdrNo2
+                ? try MDRPayloadDecoder.decodeTable2(frame.payload)
+                : try MDRPayloadDecoder.decode(frame.payload)
             applyConfirmed(event)
             effects.append(.log(direction: .rx, hex: frame.payload.hexString, summary: "\(event)"))
             effects.append(.receivedEvent(event))
@@ -292,7 +296,7 @@ public struct MDRSession: Sendable {
         guard inFlight == nil, !pendingQueue.isEmpty else { return [] }
         let nextCommand = pendingQueue.removeFirst()
         let payload = nextCommand.encodePayload()
-        let frame = MDRFrame(dataType: .dataMdr, sequenceNumber: txSequence, payload: payload)
+        let frame = MDRFrame(dataType: nextCommand.dataType, sequenceNumber: txSequence, payload: payload)
         let wire = frame.encode()
 
         inFlight = InFlightCommand(
@@ -338,6 +342,8 @@ public struct MDRSession: Sendable {
             confirmedState.smartFeatures.speakToChatEnabled = enabled
         case .multipoint(let enabled):
             confirmedState.smartFeatures.multipointEnabled = enabled
+        case .connectedDevices(let devices):
+            confirmedState.smartFeatures.connectedDevices = devices
         case .pauseWhenRemoved(let enabled):
             confirmedState.smartFeatures.pauseWhenTakenOff = enabled
         case .autoPowerOff(let mode):
@@ -372,7 +378,7 @@ public struct MDRSession: Sendable {
             target.smartFeatures.autoPowerOff = mode
         case .getProtocolInfo, .getDeviceModelName, .getFirmwareVersion, .getSupportFunctions,
             .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
-            .getSpeakToChat, .getMultipoint, .getPauseWhenRemoved, .getAutoPowerOff, .powerOff:
+            .getSpeakToChat, .getMultipoint, .getConnectedDevices, .getPauseWhenRemoved, .getAutoPowerOff, .powerOff:
             break
         }
     }

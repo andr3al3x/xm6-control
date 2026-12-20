@@ -1,4 +1,4 @@
-.PHONY: help setup format lint test verify build bundle run install clean
+.PHONY: help setup format lint test verify build bundle run install probe clean
 
 APP_NAME := XM6Control
 APP_BUNDLE := build/$(APP_NAME).app
@@ -39,6 +39,11 @@ install: bundle ## Package and install XM6Control.app into /Applications
 	rm -rf "$(INSTALL_DIR)/$(APP_NAME).app"
 	cp -R "$(APP_BUNDLE)" "$(INSTALL_DIR)/$(APP_NAME).app"
 	@echo "Installed to $(INSTALL_DIR)/$(APP_NAME).app"
+
+probe: bundle ## Run read-only MDR V2 protocol probe against paired WH-1000XM6
+	rm -f /tmp/xm6-probe.txt
+	open -W -n "$(APP_BUNDLE)" --args --probe --output /tmp/xm6-probe.txt
+	cat /tmp/xm6-probe.txt
 
 clean: ## Remove build artifacts (.build/ and build/)
 	rm -rf .build build

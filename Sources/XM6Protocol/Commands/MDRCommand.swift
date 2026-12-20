@@ -68,8 +68,15 @@ public enum MDRInquiredType {
 
     // SYSTEM (0xF6..0xF9)
     public static let systemSpeakToChat: UInt8 = 0x05
-    public static let systemPauseWhenRemoved: UInt8 = 0x06
-    public static let systemMultipoint: UInt8 = 0x0B
+    public static let systemPauseWhenRemoved: UInt8 = 0x0F
+
+    // TABLE 2 (0x0E) PAIRING / MULTIPOINT (0x36..0x39)
+    public static let table2PairingGetParam: UInt8 = 0x36
+    public static let table2PairingRetParam: UInt8 = 0x37
+    public static let table2PairingSetParam: UInt8 = 0x38
+    public static let table2PairingNtfyParam: UInt8 = 0x39
+    public static let table2ConnectedDevices: UInt8 = 0x00
+    public static let table2Multipoint: UInt8 = 0x01
 }
 
 /// Outgoing commands that can be sent to a Sony MDR V2 headset.
@@ -86,6 +93,7 @@ public enum OutgoingCommand: Equatable, Sendable {
     case getDSEE
     case getSpeakToChat
     case getMultipoint
+    case getConnectedDevices
     case getPauseWhenRemoved
     case getAutoPowerOff
 
@@ -122,17 +130,31 @@ public enum OutgoingCommand: Equatable, Sendable {
         case .setAutoPowerOff: return .autoPowerOff
         case .getProtocolInfo, .getDeviceModelName, .getFirmwareVersion, .getSupportFunctions,
             .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
-            .getSpeakToChat, .getMultipoint, .getPauseWhenRemoved, .getAutoPowerOff, .powerOff:
+            .getSpeakToChat, .getMultipoint, .getConnectedDevices, .getPauseWhenRemoved, .getAutoPowerOff, .powerOff:
             return nil
         }
     }
 
-    /// Exhaustive Table 1 (`dataMdr`) payload encoder — every new case is compiler-checked.
+    /// Frame data type: Table 2 (`dataMdrNo2` = `0x0E`) for Multipoint/Pairing, Table 1 (`dataMdr` = `0x0C`) otherwise.
+    public var dataType: MDRDataType {
+        switch self {
+        case .getMultipoint, .getConnectedDevices, .setMultipoint:
+            return .dataMdrNo2
+        case .getProtocolInfo, .getDeviceModelName, .getFirmwareVersion, .getSupportFunctions,
+            .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
+            .getSpeakToChat, .getPauseWhenRemoved, .getAutoPowerOff,
+            .setNoiseControl, .setEqualizerPreset, .setEqualizerCustom, .setDSEE,
+            .setSpeakToChat, .setPauseWhenRemoved, .setAutoPowerOff, .powerOff:
+            return .dataMdr
+        }
+    }
+
+    /// Exhaustive payload encoder — every new case is compiler-checked.
     public func encodePayload() -> Data {
         switch self {
         case .getProtocolInfo, .getDeviceModelName, .getFirmwareVersion, .getSupportFunctions,
             .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
-            .getSpeakToChat, .getMultipoint, .getPauseWhenRemoved, .getAutoPowerOff:
+            .getSpeakToChat, .getMultipoint, .getConnectedDevices, .getPauseWhenRemoved, .getAutoPowerOff:
             return encodeQueryPayload()
         case .setNoiseControl, .setEqualizerPreset, .setEqualizerCustom, .setDSEE,
             .setSpeakToChat, .setMultipoint, .setPauseWhenRemoved, .setAutoPowerOff, .powerOff:
@@ -163,7 +185,9 @@ public enum OutgoingCommand: Equatable, Sendable {
         case .getSpeakToChat:
             return Data([MDRCommandID.systemGetParam.rawValue, MDRInquiredType.systemSpeakToChat])
         case .getMultipoint:
-            return Data([MDRCommandID.systemGetParam.rawValue, MDRInquiredType.systemMultipoint])
+            return Data([MDRInquiredType.table2PairingGetParam, MDRInquiredType.table2Multipoint])
+        case .getConnectedDevices:
+            return Data([MDRInquiredType.table2PairingGetParam, MDRInquiredType.table2ConnectedDevices])
         case .getPauseWhenRemoved:
             return Data([MDRCommandID.systemGetParam.rawValue, MDRInquiredType.systemPauseWhenRemoved])
         case .getAutoPowerOff:
@@ -187,7 +211,7 @@ public enum OutgoingCommand: Equatable, Sendable {
         case .setSpeakToChat(let enabled):
             return Data([MDRCommandID.systemSetParam.rawValue, MDRInquiredType.systemSpeakToChat, enabled ? 0x01 : 0x00])
         case .setMultipoint(let enabled):
-            return Data([MDRCommandID.systemSetParam.rawValue, MDRInquiredType.systemMultipoint, enabled ? 0x01 : 0x00])
+            return Data([MDRInquiredType.table2PairingSetParam, MDRInquiredType.table2Multipoint, enabled ? 0x01 : 0x00])
         case .setPauseWhenRemoved(let enabled):
             return Data([MDRCommandID.systemSetParam.rawValue, MDRInquiredType.systemPauseWhenRemoved, enabled ? 0x01 : 0x00])
         case .setAutoPowerOff(let mode):
@@ -196,7 +220,7 @@ public enum OutgoingCommand: Equatable, Sendable {
             return Data([MDRCommandID.powerSetParam.rawValue, MDRInquiredType.powerOff, 0x01])
         case .getProtocolInfo, .getDeviceModelName, .getFirmwareVersion, .getSupportFunctions,
             .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
-            .getSpeakToChat, .getMultipoint, .getPauseWhenRemoved, .getAutoPowerOff:
+            .getSpeakToChat, .getMultipoint, .getConnectedDevices, .getPauseWhenRemoved, .getAutoPowerOff:
             preconditionFailure("Query routed to encodeMutationPayload")
         }
     }
@@ -266,170 +290,8 @@ public enum IncomingEvent: Equatable, Sendable {
     case dseeExtreme(Bool)
     case speakToChat(Bool)
     case multipoint(Bool)
+    case connectedDevices([String])
     case pauseWhenRemoved(Bool)
     case autoPowerOff(AutoPowerOffMode)
     case unhandled(command: UInt8, payload: Data)
-}
-
-/// Pure decoder for Sony MDR V2 Table 1 payloads.
-public enum MDRPayloadDecoder {
-    public static func decode(_ payload: Data) throws -> IncomingEvent {
-        guard let rawCmd = payload.first else {
-            throw ProtocolError.malformedPayload(command: 0x00, detail: "Empty payload")
-        }
-
-        let bytes = Array(payload)
-        guard let cmd = MDRCommandID(rawValue: rawCmd) else {
-            return .unhandled(command: rawCmd, payload: payload)
-        }
-
-        switch cmd {
-        case .connectRetProtocolInfo:
-            return try decodeProtocolInfo(bytes, rawCmd: rawCmd)
-        case .connectRetDeviceInfo:
-            return try decodeDeviceInfo(bytes, rawCmd: rawCmd, payload: payload)
-        case .connectRetSupportFunction:
-            return .supportFunctions(Data(bytes.dropFirst(2)))
-        case .commonRetStatus, .commonNtfyStatus:
-            return try decodeCommonStatus(bytes, rawCmd: rawCmd, payload: payload)
-        case .powerRetParam, .powerNtfyParam:
-            return try decodePower(bytes, rawCmd: rawCmd, payload: payload)
-        case .ncAsmRetParam, .ncAsmNtfyParam:
-            return try decodeNoiseControl(bytes, rawCmd: rawCmd, payload: payload)
-        case .eqRetParam, .eqNtfyParam:
-            return try decodeEqualizer(bytes, rawCmd: rawCmd)
-        case .audioRetParam, .audioNtfyParam:
-            return try decodeAudio(bytes, rawCmd: rawCmd, payload: payload)
-        case .systemRetParam, .systemNtfyParam:
-            return try decodeSystem(bytes, rawCmd: rawCmd, payload: payload)
-        default:
-            return .unhandled(command: rawCmd, payload: payload)
-        }
-    }
-
-    private static func decodeProtocolInfo(_ bytes: [UInt8], rawCmd: UInt8) throws -> IncomingEvent {
-        guard bytes.count >= 6 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Protocol info too short")
-        }
-        let version =
-            (UInt32(bytes[2]) << 24)
-            | (UInt32(bytes[3]) << 16)
-            | (UInt32(bytes[4]) << 8)
-            | UInt32(bytes[5])
-        return .protocolInfo(version: version)
-    }
-
-    private static func decodeDeviceInfo(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
-        guard bytes.count >= 3 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Device info too short")
-        }
-        let strLen = Int(bytes[2])
-        let strEnd = min(3 + strLen, bytes.count)
-        let str = String(bytes: bytes[3..<strEnd], encoding: .utf8) ?? ""
-        switch bytes[1] {
-        case MDRInquiredType.deviceInfoModelName:
-            return .deviceModelName(str)
-        case MDRInquiredType.deviceInfoFirmwareVersion:
-            return .firmwareVersion(str)
-        default:
-            return .unhandled(command: rawCmd, payload: payload)
-        }
-    }
-
-    private static func decodeCommonStatus(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
-        guard bytes.count >= 3 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Common status payload too short")
-        }
-        if bytes[1] == MDRInquiredType.commonAudioCodec {
-            return .audioCodec(AudioCodec(wireByte: bytes[2]))
-        }
-        return .unhandled(command: rawCmd, payload: payload)
-    }
-
-    private static func decodePower(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
-        guard bytes.count >= 3 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Power payload too short")
-        }
-        switch bytes[1] {
-        case MDRInquiredType.powerBattery:
-            guard bytes.count >= 4 else {
-                throw ProtocolError.malformedPayload(command: rawCmd, detail: "Battery payload < 4 bytes")
-            }
-            return .battery(BatteryStatus(level: Int(bytes[2]), isCharging: bytes[3] != 0x00))
-        case MDRInquiredType.powerAutoPowerOff:
-            return .autoPowerOff(AutoPowerOffMode(wireByte: bytes[2]))
-        default:
-            return .unhandled(command: rawCmd, payload: payload)
-        }
-    }
-
-    private static func decodeNoiseControl(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
-        guard bytes.count >= 5 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "NCASM payload too short")
-        }
-        guard let format = NCASMFormat(rawValue: bytes[1]) else {
-            return .unhandled(command: rawCmd, payload: payload)
-        }
-        guard bytes[3] != 0x00 else {
-            return .noiseControl(.off, format: format)
-        }
-        guard bytes[4] == 0x01 else {
-            return .noiseControl(.noiseCanceling, format: format)
-        }
-        guard bytes.count >= 7 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Ambient payload missing voice/level bytes")
-        }
-        let focusOnVoice = bytes[5] != 0x00
-        let level = Int(bytes[6])
-        let autoAmbient = (format == .xm6 && bytes.count >= 8) ? (bytes[7] != 0x00) : false
-        return .noiseControl(
-            .ambientSound(
-                level: NoiseControlMode.clampedAmbientLevel(level),
-                focusOnVoice: focusOnVoice,
-                autoAmbient: autoAmbient
-            ),
-            format: format
-        )
-    }
-
-    private static func decodeEqualizer(_ bytes: [UInt8], rawCmd: UInt8) throws -> IncomingEvent {
-        guard bytes.count >= 4 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "EQ payload too short")
-        }
-        let preset = EQPreset(wireByte: bytes[2])
-        let available = min(Int(bytes[3]), bytes.count - 4)
-        let rawBands = available > 0 ? Array(bytes[4..<(4 + available)]) : []
-        let bands =
-            rawBands.isEmpty
-            ? Array(repeating: 0, count: EqualizerState.bandCount)
-            : EqualizerState.fromWireBands(rawBands)
-        return .equalizer(EqualizerState(preset: preset, bands: bands))
-    }
-
-    private static func decodeAudio(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
-        guard bytes.count >= 3 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Audio payload too short")
-        }
-        if bytes[1] == MDRInquiredType.audioUpscalingDSEE {
-            return .dseeExtreme(bytes[2] != 0x00)
-        }
-        return .unhandled(command: rawCmd, payload: payload)
-    }
-
-    private static func decodeSystem(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
-        guard bytes.count >= 3 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "System payload too short")
-        }
-        let enabled = bytes[2] != 0x00
-        switch bytes[1] {
-        case MDRInquiredType.systemSpeakToChat:
-            return .speakToChat(enabled)
-        case MDRInquiredType.systemPauseWhenRemoved:
-            return .pauseWhenRemoved(enabled)
-        case MDRInquiredType.systemMultipoint:
-            return .multipoint(enabled)
-        default:
-            return .unhandled(command: rawCmd, payload: payload)
-        }
-    }
 }

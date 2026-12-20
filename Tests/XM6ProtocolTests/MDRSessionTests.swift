@@ -112,15 +112,15 @@ struct MDRSessionTests {
         #expect(session.state.battery == BatteryStatus(level: 80, isCharging: false))
     }
 
-    @Test("Non-Table-1 dataType is ACKed without crashing or decoding as Table 1")
-    func nonTable1DataTypeIsAckedSafely() throws {
+    @Test("Unsupported dataType (dataCommon) is ACKed safely while Table 2 updates Multipoint")
+    func table2AndUnsupportedDataTypesHandledSafely() throws {
         var session = MDRSession()
-        let no2Frame = MDRFrame(dataType: .dataMdrNo2, sequenceNumber: 0, payload: Data([0xFF, 0x01, 0x02]))
-        let effects = session.receive(no2Frame.encode())
+        let commonFrame = MDRFrame(dataType: .dataCommon, sequenceNumber: 0, payload: Data([0xFF, 0x01, 0x02]))
+        let commonEffects = session.receive(commonFrame.encode())
 
-        #expect(try sentFrames(in: effects) == [MDRFrame(dataType: .ack, sequenceNumber: 1)])
+        #expect(try sentFrames(in: commonEffects) == [MDRFrame(dataType: .ack, sequenceNumber: 1)])
         #expect(!session.hasCompletedHandshake)
-        let hasEventOrError = effects.contains { effect in
+        let hasEventOrError = commonEffects.contains { effect in
             switch effect {
             case .receivedEvent, .protocolError:
                 return true
@@ -129,6 +129,12 @@ struct MDRSessionTests {
             }
         }
         #expect(!hasEventOrError)
+
+        // Table 2 (0x0E) Multipoint RET frame updates confirmed state
+        let multipointFrame = MDRFrame(dataType: .dataMdrNo2, sequenceNumber: 1, payload: Data([0x37, 0x01, 0x01]))
+        let mpEffects = session.receive(multipointFrame.encode())
+        #expect(try sentFrames(in: mpEffects) == [MDRFrame(dataType: .ack, sequenceNumber: 0)])
+        #expect(session.confirmedState.smartFeatures.multipointEnabled == true)
     }
 
     @Test("Pending user mutation survives unrelated NTFY and rolls back on send failure")

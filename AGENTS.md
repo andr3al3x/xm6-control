@@ -7,7 +7,7 @@ Unidirectional dependency graph: `XM6Control` → `XM6AppCore` → `XM6Protocol`
 - `Sources/XM6Protocol/`: **Pure Swift Sony MDR V2 wire protocol library.** Must NOT import `IOBluetooth`, `AppKit`, `SwiftUI`, or `ServiceManagement`.
   - `Domain/HeadsetModels.swift`: Strict value types, enums (`NCASMFormat`, `NoiseControlMode`, `AudioCodec`, `EQPreset` with `.unknown`, `AutoPowerOffMode` with `.unknown`, optional unsynced `HeadsetState`), and `ProtocolError`.
   - `Framing/MDRFrame.swift`: Sony MDR V2 framing (`0x3E`/`0x3C`, `0x3D` byte stuffing, 4-byte BE length, mod-256 checksum, strict `0`/`1` sequence validation) and bounded streaming `MDRFrameParser`.
-  - `Commands/MDRCommand.swift`: Exhaustive encoders (`OutgoingCommand`) and decoders (`MDRPayloadDecoder`) for Handshake, Codec, Battery, NC/ASM (`NCASMFormat.xm6` `0x19` + `.legacyV2` `0x17`), 10-band EQ, DSEE, and System settings.
+  - `Commands/MDRCommand.swift` & `Commands/MDRPayloadDecoder.swift`: Exhaustive encoders (`OutgoingCommand`) and Table 1/Table 2 decoders (`MDRPayloadDecoder`) for Handshake, Codec, Battery, NC/ASM (`NCASMFormat.xm6` `0x19` + `.legacyV2` `0x17`), 10-band EQ, DSEE, System settings, and Table 2 (`0x0E`) Multipoint & Connected Devices.
   - `Session/MDRSession.swift`: Pure Stop-and-Wait ARQ state machine and **single owner of `HeadsetState`** (confirmed state overlaid with pending mutations, rollback on send failure/timeout, explicit `startAckTimer`/`cancelAckTimer` & `handshakeCompleted` effects, duplicate RX frame deduplication, queue coalescing).
 - `Sources/XM6AppCore/`: **Testable macOS app logic library.**
   - `Bluetooth/BluetoothTypes.swift` & `Bluetooth/RFCOMMTransport.swift`: `BluetoothTransport` boundary + `@MainActor`-isolated non-blocking `IOBluetoothRFCOMMTransport` (async SDP + `openRFCOMMChannelAsync`, FIFO channel-guarded callbacks).
@@ -28,6 +28,7 @@ Unidirectional dependency graph: `XM6Control` → `XM6AppCore` → `XM6Protocol`
 - **Test**: `make test`
 - **Package `.app` bundle**: `make bundle`
 - **Build & launch**: `make run`
+- **Live read-only protocol probe**: `make probe` (launches `XM6Control.app --probe` via LaunchServices for macOS Bluetooth TCC)
 - **Install to `/Applications`**: `make install`
 
 ## Project-Specific Invariants
@@ -38,4 +39,6 @@ Unidirectional dependency graph: `XM6Control` → `XM6AppCore` → `XM6Protocol`
   - `0x04` = `CONNECT_GET_DEVICE_INFO` (`0x01` model, `0x02` firmware → `0x05`); `0x06` = `CONNECT_GET_SUPPORT_FUNCTION` (→ `0x07`).
   - `0x12 0x02` = `COMMON_GET_STATUS` audio codec (→ `0x13 0x02` / `0x15 0x02`).
   - `0x68 0x19` = 9-byte NC/ASM payload: `[0x68, 0x19, valueChange(0x01), totalEffect(0=Off,1=On), mode(0=ANC,1=Ambient), focusOnVoice(0/1), asmLevel(1..20), autoAsm(0/1), autoAsmSensitivity(0)]`.
+  - `0xF6 0x05` = Speak-to-Chat (`→ 0xF7 0x05 <0|1>`); `0xF6 0x0F` = Wearing Detection / Pause when taken off (`→ 0xF7 0x0F <0|1>`).
+  - Table 2 (`dataMdrNo2` = `0x0E`): `0x36 0x01` = Multipoint GET (`→ 0x37 0x01 <0|1>`, SET `0x38 0x01 <0|1>`, NTFY `0x39 0x01 <0|1>`); `0x36 0x00` = Connected Devices GET (`→ 0x37 0x00 <count> [<17B MAC> <1B flag> <1B len> <UTF-8 name>]...`).
 - **Menu bar chrome**: Keep the AppKit `@main` `AppDelegate` entry point (no SwiftUI `Settings` scene) and render the mode icon + colored battery gauge as a single composite `NSImage` in `MenuBarIconRenderer`.

@@ -142,7 +142,7 @@ struct HeadsetConnectionTests {
         for _ in 0..<MDRSession.initialSyncCommands.count {
             guard let lastWire = transport.sentFrames.last else { break }
             let frame = try MDRFrame.decode(lastWire)
-            if frame.dataType == .dataMdr {
+            if frame.dataType == .dataMdr || frame.dataType == .dataMdrNo2 {
                 transport.simulateAck(forReceivedSequence: frame.sequenceNumber)
             }
         }

@@ -37,7 +37,9 @@ struct SystemTabView: View {
                     ControlToggleRow(
                         icon: "laptopcomputer.and.iphone",
                         title: "Multipoint Connection",
-                        subtitle: "Stay connected to 2 devices at once",
+                        subtitle: viewModel.headsetState.smartFeatures.connectedDevices.isEmpty
+                            ? "Stay connected to 2 devices at once"
+                            : viewModel.headsetState.smartFeatures.connectedDevices.joined(separator: " · "),
                         isOn: Binding(
                             get: { viewModel.headsetState.smartFeatures.multipointEnabled ?? false },
                             set: { viewModel.setMultipoint($0) }

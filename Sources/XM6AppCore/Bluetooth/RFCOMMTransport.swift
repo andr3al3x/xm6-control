@@ -111,6 +111,11 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
                     return
                 }
 
+                if channel.isOpen() {
+                    continuation.resume(returning: channel)
+                    return
+                }
+
                 self.openingChannel = channel
                 self.openContinuation = continuation
             }
@@ -159,6 +164,13 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
     }
 
     private func performAsyncSDPQuery(for device: IOBluetoothDevice) async {
+        let timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.finishPendingSDP()
+        }
+        defer { timeoutTask.cancel() }
+
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 self.sdpContinuation = continuation

@@ -270,6 +270,7 @@ public struct SmartFeaturesState: Equatable, Sendable {
     public var dseeExtremeEnabled: Bool?
     public var speakToChatEnabled: Bool?
     public var multipointEnabled: Bool?
+    public var connectedDevices: [String]
     public var pauseWhenTakenOff: Bool?
     public var autoPowerOff: AutoPowerOffMode?
 
@@ -277,12 +278,14 @@ public struct SmartFeaturesState: Equatable, Sendable {
         dseeExtremeEnabled: Bool? = nil,
         speakToChatEnabled: Bool? = nil,
         multipointEnabled: Bool? = nil,
+        connectedDevices: [String] = [],
         pauseWhenTakenOff: Bool? = nil,
         autoPowerOff: AutoPowerOffMode? = nil
     ) {
         self.dseeExtremeEnabled = dseeExtremeEnabled
         self.speakToChatEnabled = speakToChatEnabled
         self.multipointEnabled = multipointEnabled
+        self.connectedDevices = connectedDevices
         self.pauseWhenTakenOff = pauseWhenTakenOff
         self.autoPowerOff = autoPowerOff
     }
