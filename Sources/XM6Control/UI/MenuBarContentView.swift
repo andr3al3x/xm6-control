@@ -32,7 +32,7 @@ struct MenuBarContentView: View {
             Spacer(minLength: 0)
         }
         .padding(14)
-        .frame(width: 356, height: viewModel.connectionState.isConnected ? 440 : 230, alignment: .top)
+        .frame(width: 356, height: viewModel.connectionState.isConnected ? 464 : 230, alignment: .top)
     }
 
     // MARK: - Header

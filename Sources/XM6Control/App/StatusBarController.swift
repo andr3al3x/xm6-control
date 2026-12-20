@@ -51,7 +51,7 @@ final class StatusBarController: NSObject {
     }
 
     private func updatePopoverSize() {
-        let targetHeight: CGFloat = viewModel.connectionState.isConnected ? 440 : 230
+        let targetHeight: CGFloat = viewModel.connectionState.isConnected ? 464 : 230
         let targetSize = NSSize(width: 356, height: targetHeight)
         if popover.contentSize != targetSize {
             popover.contentSize = targetSize
