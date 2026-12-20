@@ -24,19 +24,19 @@ See [AGENTS.md](AGENTS.md) for the full module map, dependency invariants, and p
 
 ```bash
 # Install SwiftLint & Periphery (via mise)
-mise install
+make setup
 
 # Run full verification gate (SwiftLint, swift-format, tests + llvm-cov coverage, Periphery dead-code scan, release build)
-./scripts/verify.sh
+make verify
 
 # Auto-format Swift sources
-swift format format --in-place --configuration .swift-format -r -p Sources Tests
+make format
 
-# Build and package as a standalone macOS .app bundle
-./scripts/bundle.sh
+# Build, package, and launch XM6Control.app
+make run
 
-# Launch the menu bar app
-open build/XM6Control.app
+# Install to /Applications/XM6Control.app
+make install
 ```
 
 > **Bluetooth Permission Note:** macOS requires `NSBluetoothAlwaysUsageDescription` in an `.app` bundle's `Info.plist` to access `IOBluetooth`. Always launch via `open build/XM6Control.app` (or copy `build/XM6Control.app` to `/Applications`) when connecting to real headphones. Pair your WH-1000XM6 in **System Settings → Bluetooth** first.

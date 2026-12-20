@@ -18,12 +18,14 @@ Unidirectional dependency graph: `XM6Control` → `XM6Protocol` (and `XM6Protoco
 
 ## Commands
 
-- **Install tools**: `mise install` (`swiftlint`, `periphery` declared in `mise.toml`)
-- **Full verification gate**: `./scripts/verify.sh` (`SwiftLint` AST complexity/safety/boundaries, Apple `swift format lint --strict`, `swift test --enable-code-coverage -Xswiftc -warnings-as-errors` + `llvm-cov` >= 65% on `XM6Protocol`, `Periphery` dead-code scan, release build)
-- **Auto-format**: `swift format format --in-place --configuration .swift-format -r -p Sources Tests`
-- **Test (full)**: `swift test`
-- **Package `.app` bundle**: `./scripts/bundle.sh`
-- **Launch app**: `open build/XM6Control.app`
+- **Install tools**: `make setup` (`mise install` for `swiftlint`, `periphery`)
+- **Full verification gate**: `make verify` (`SwiftLint` AST complexity/safety/boundaries, Apple `swift format lint --strict`, `swift test --enable-code-coverage -Xswiftc -warnings-as-errors` + `llvm-cov` >= 65% on `XM6Protocol`, `Periphery` dead-code scan, release build)
+- **Auto-format**: `make format`
+- **Lint only**: `make lint`
+- **Test**: `make test`
+- **Package `.app` bundle**: `make bundle`
+- **Build & launch**: `make run`
+- **Install to `/Applications`**: `make install`
 
 ## Project-Specific Invariants
 

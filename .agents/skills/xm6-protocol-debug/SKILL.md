@@ -22,4 +22,4 @@ description: >-
 2. Add `MDRCommandID`, `MDRInquiredType`, `OutgoingCommand`, and `MDRPayloadDecoder` cases in `Sources/XM6Protocol/Commands/MDRCommand.swift`.
 3. Update `MDRSession.apply(_:)` (and `initialSyncCommands` if queried on connect) in `Sources/XM6Protocol/Session/MDRSession.swift`.
 4. Add unit tests with the real captured hex bytes in `Tests/XM6ProtocolTests/XM6ProtocolTests.swift`.
-5. Run `swift test` and `./scripts/bundle.sh`.
+5. Run `make verify` and `make bundle`.
