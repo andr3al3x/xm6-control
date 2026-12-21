@@ -16,10 +16,13 @@ public enum MDRCommandID: UInt8, Sendable {
     case commonNtfyStatus = 0x15
 
     // Power & Battery (V2)
-    case powerGetParam = 0x22
-    case powerRetParam = 0x23
-    case powerNtfyParam = 0x24
+    case powerGetStatus = 0x22
+    case powerRetStatus = 0x23
+    case powerNtfyStatus = 0x25
+    case powerGetParam = 0x26
+    case powerRetParam = 0x27
     case powerSetParam = 0x28
+    case powerNtfyParam = 0x29
 
     // Equalizer (EQEBB)
     case eqGetParam = 0x56
@@ -39,7 +42,7 @@ public enum MDRCommandID: UInt8, Sendable {
     case audioSetParam = 0xE8
     case audioNtfyParam = 0xE9
 
-    // System (Speak-to-Chat, Multipoint, Wearing Detection, Auto Power Off)
+    // System (Speak-to-Chat, Wearing Detection)
     case systemGetParam = 0xF6
     case systemRetParam = 0xF7
     case systemSetParam = 0xF8
@@ -55,9 +58,8 @@ public enum MDRInquiredType {
     // COMMON_STATUS (0x12/0x13/0x15)
     public static let commonAudioCodec: UInt8 = 0x02
 
-    // POWER (0x22/0x23/0x24/0x28)
+    // POWER (status 0x22/0x23/0x25, parameters 0x26..0x29)
     public static let powerBattery: UInt8 = 0x00
-    public static let powerOff: UInt8 = 0x01
     public static let powerAutoPowerOff: UInt8 = 0x05
 
     // EQEBB (0x56..0x59)
@@ -67,8 +69,8 @@ public enum MDRInquiredType {
     public static let audioUpscalingDSEE: UInt8 = 0x01
 
     // SYSTEM (0xF6..0xF9)
-    public static let systemSpeakToChat: UInt8 = 0x05
-    public static let systemPauseWhenRemoved: UInt8 = 0x0F
+    public static let systemSpeakToChat: UInt8 = 0x0C
+    public static let systemPauseWhenRemoved: UInt8 = 0x01
 
     // TABLE 2 (0x0E) PAIRING / MULTIPOINT (0x36..0x39)
     public static let table2PairingGetParam: UInt8 = 0x36
@@ -106,12 +108,12 @@ public enum OutgoingCommand: Equatable, Sendable {
     case setMultipoint(Bool)
     case setPauseWhenRemoved(Bool)
     case setAutoPowerOff(AutoPowerOffMode)
-    case powerOff
 
     /// Coalescing key for continuous/idempotent mutations so rapid updates replace older queued entries.
     enum CoalesceKey: Equatable {
         case noiseControl
-        case equalizer
+        case equalizerPreset
+        case equalizerBands(EQPreset)
         case dsee
         case speakToChat
         case multipoint
@@ -122,7 +124,8 @@ public enum OutgoingCommand: Equatable, Sendable {
     var coalesceKey: CoalesceKey? {
         switch self {
         case .setNoiseControl: return .noiseControl
-        case .setEqualizerPreset, .setEqualizerCustom: return .equalizer
+        case .setEqualizerPreset: return .equalizerPreset
+        case .setEqualizerCustom(let preset, _): return .equalizerBands(preset)
         case .setDSEE: return .dsee
         case .setSpeakToChat: return .speakToChat
         case .setMultipoint: return .multipoint
@@ -130,7 +133,7 @@ public enum OutgoingCommand: Equatable, Sendable {
         case .setAutoPowerOff: return .autoPowerOff
         case .getProtocolInfo, .getDeviceModelName, .getFirmwareVersion, .getSupportFunctions,
             .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
-            .getSpeakToChat, .getMultipoint, .getConnectedDevices, .getPauseWhenRemoved, .getAutoPowerOff, .powerOff:
+            .getSpeakToChat, .getMultipoint, .getConnectedDevices, .getPauseWhenRemoved, .getAutoPowerOff:
             return nil
         }
     }
@@ -144,21 +147,22 @@ public enum OutgoingCommand: Equatable, Sendable {
             .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
             .getSpeakToChat, .getPauseWhenRemoved, .getAutoPowerOff,
             .setNoiseControl, .setEqualizerPreset, .setEqualizerCustom, .setDSEE,
-            .setSpeakToChat, .setPauseWhenRemoved, .setAutoPowerOff, .powerOff:
+            .setSpeakToChat, .setPauseWhenRemoved, .setAutoPowerOff:
             return .dataMdr
         }
     }
 
     /// Exhaustive payload encoder — every new case is compiler-checked.
-    public func encodePayload() -> Data {
+    /// `ambient` fills the ambient bytes of ANC/Off SETs so they don't reset the headset's settings.
+    public func encodePayload(ambient: AmbientSettings? = nil) -> Data {
         switch self {
         case .getProtocolInfo, .getDeviceModelName, .getFirmwareVersion, .getSupportFunctions,
             .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
             .getSpeakToChat, .getMultipoint, .getConnectedDevices, .getPauseWhenRemoved, .getAutoPowerOff:
             return encodeQueryPayload()
         case .setNoiseControl, .setEqualizerPreset, .setEqualizerCustom, .setDSEE,
-            .setSpeakToChat, .setMultipoint, .setPauseWhenRemoved, .setAutoPowerOff, .powerOff:
-            return encodeMutationPayload()
+            .setSpeakToChat, .setMultipoint, .setPauseWhenRemoved, .setAutoPowerOff:
+            return encodeMutationPayload(ambient: ambient)
         }
     }
 
@@ -175,7 +179,7 @@ public enum OutgoingCommand: Equatable, Sendable {
         case .getAudioCodec:
             return Data([MDRCommandID.commonGetStatus.rawValue, MDRInquiredType.commonAudioCodec])
         case .getBattery:
-            return Data([MDRCommandID.powerGetParam.rawValue, MDRInquiredType.powerBattery])
+            return Data([MDRCommandID.powerGetStatus.rawValue, MDRInquiredType.powerBattery])
         case .getNoiseControl(let format):
             return Data([MDRCommandID.ncAsmGetParam.rawValue, format.rawValue])
         case .getEqualizer:
@@ -193,15 +197,15 @@ public enum OutgoingCommand: Equatable, Sendable {
         case .getAutoPowerOff:
             return Data([MDRCommandID.powerGetParam.rawValue, MDRInquiredType.powerAutoPowerOff])
         case .setNoiseControl, .setEqualizerPreset, .setEqualizerCustom, .setDSEE,
-            .setSpeakToChat, .setMultipoint, .setPauseWhenRemoved, .setAutoPowerOff, .powerOff:
+            .setSpeakToChat, .setMultipoint, .setPauseWhenRemoved, .setAutoPowerOff:
             preconditionFailure("Mutation routed to encodeQueryPayload")
         }
     }
 
-    private func encodeMutationPayload() -> Data {
+    private func encodeMutationPayload(ambient: AmbientSettings?) -> Data {
         switch self {
         case .setNoiseControl(let mode, let format):
-            return Self.encodeNoiseControl(mode, format: format)
+            return Self.encodeNoiseControl(mode, format: format, ambient: ambient)
         case .setEqualizerPreset(let preset):
             return Data([MDRCommandID.eqSetParam.rawValue, MDRInquiredType.eqPresetAndBands, preset.wireByte, 0x00])
         case .setEqualizerCustom(let preset, let bands):
@@ -209,15 +213,19 @@ public enum OutgoingCommand: Equatable, Sendable {
         case .setDSEE(let enabled):
             return Data([MDRCommandID.audioSetParam.rawValue, MDRInquiredType.audioUpscalingDSEE, enabled ? 0x01 : 0x00])
         case .setSpeakToChat(let enabled):
-            return Data([MDRCommandID.systemSetParam.rawValue, MDRInquiredType.systemSpeakToChat, enabled ? 0x01 : 0x00])
+            return Data([
+                MDRCommandID.systemSetParam.rawValue, MDRInquiredType.systemSpeakToChat,
+                Self.invertedBoolean(enabled), 0x01,
+            ])
         case .setMultipoint(let enabled):
             return Data([MDRInquiredType.table2PairingSetParam, MDRInquiredType.table2Multipoint, enabled ? 0x01 : 0x00])
         case .setPauseWhenRemoved(let enabled):
-            return Data([MDRCommandID.systemSetParam.rawValue, MDRInquiredType.systemPauseWhenRemoved, enabled ? 0x01 : 0x00])
+            return Data([
+                MDRCommandID.systemSetParam.rawValue, MDRInquiredType.systemPauseWhenRemoved,
+                Self.invertedBoolean(enabled),
+            ])
         case .setAutoPowerOff(let mode):
-            return Data([MDRCommandID.powerSetParam.rawValue, MDRInquiredType.powerAutoPowerOff, mode.wireByte])
-        case .powerOff:
-            return Data([MDRCommandID.powerSetParam.rawValue, MDRInquiredType.powerOff, 0x01])
+            return Data([MDRCommandID.powerSetParam.rawValue, MDRInquiredType.powerAutoPowerOff, mode.wireByte, 0x00])
         case .getProtocolInfo, .getDeviceModelName, .getFirmwareVersion, .getSupportFunctions,
             .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
             .getSpeakToChat, .getMultipoint, .getConnectedDevices, .getPauseWhenRemoved, .getAutoPowerOff:
@@ -225,9 +233,13 @@ public enum OutgoingCommand: Equatable, Sendable {
         }
     }
 
+    /// Speak-to-Chat and pause when taken off report and take 00 for on.
+    private static func invertedBoolean(_ enabled: Bool) -> UInt8 {
+        enabled ? 0x00 : 0x01
+    }
+
     private static func encodeCustomEqualizer(preset: EQPreset, bands: [Int]) -> Data {
-        let eq = EqualizerState(preset: preset, bands: bands)
-        let wireBands = eq.wireBands
+        let wireBands = EqualizerState.normalizedBands(bands).map { UInt8($0 + EqualizerState.wireZeroOffset) }
         var payload = Data([
             MDRCommandID.eqSetParam.rawValue,
             MDRInquiredType.eqPresetAndBands,
@@ -238,38 +250,29 @@ public enum OutgoingCommand: Equatable, Sendable {
         return payload
     }
 
-    private static func encodeNoiseControl(_ mode: NoiseControlMode, format: NCASMFormat) -> Data {
+    private static func encodeNoiseControl(
+        _ mode: NoiseControlMode, format: NCASMFormat, ambient: AmbientSettings?
+    ) -> Data {
+        let isOn: UInt8 = mode.kind == .off ? 0x00 : 0x01
+        let modeByte: UInt8 = mode.kind == .ambientSound ? 0x01 : 0x00
+        var settings = ambient
+        if case .ambientSound(let level, let focusOnVoice, let autoAmbient) = mode {
+            settings = AmbientSettings(level: level, focusOnVoice: focusOnVoice, autoAmbient: autoAmbient)
+        }
+        var payload = Data([MDRCommandID.ncAsmSetParam.rawValue, format.rawValue, 0x01, isOn, modeByte])
         switch format {
         case .xm6:
             // WH-1000XM6 (`0x19`): 9-byte payload:
             // [0x68, 0x19, valueChange(0x01), totalEffect(0/1), mode(0=ANC,1=ASM), voice(0/1), level(1..20), auto(0/1), sens(0)]
-            switch mode {
-            case .noiseCanceling:
-                return Data([MDRCommandID.ncAsmSetParam.rawValue, format.rawValue, 0x01, 0x01, 0x00, 0x00, 0x0F, 0x00, 0x00])
-            case .ambientSound(let level, let focusOnVoice, let autoAmbient):
-                let clamped = UInt8(NoiseControlMode.clampedAmbientLevel(level))
-                let voiceByte: UInt8 = focusOnVoice ? 0x01 : 0x00
-                let autoByte: UInt8 = autoAmbient ? 0x01 : 0x00
-                return Data([
-                    MDRCommandID.ncAsmSetParam.rawValue, format.rawValue, 0x01, 0x01, 0x01, voiceByte, clamped, autoByte, 0x00,
-                ])
-            case .off:
-                return Data([MDRCommandID.ncAsmSetParam.rawValue, format.rawValue, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x00, 0x00])
-            }
+            let values = settings ?? .fallback
+            let voiceByte: UInt8 = values.focusOnVoice ? 0x01 : 0x00
+            let autoByte: UInt8 = values.autoAmbient ? 0x01 : 0x00
+            payload.append(contentsOf: [voiceByte, UInt8(values.level), autoByte, 0x00])
         case .legacyV2:
             // Legacy V2 (`0x17`): 7-byte payload.
-            switch mode {
-            case .noiseCanceling:
-                return Data([MDRCommandID.ncAsmSetParam.rawValue, format.rawValue, 0x01, 0x01, 0x00, 0x00, 0x00])
-            case .ambientSound(let level, let focusOnVoice, _):
-                let clamped = UInt8(NoiseControlMode.clampedAmbientLevel(level))
-                return Data([
-                    MDRCommandID.ncAsmSetParam.rawValue, format.rawValue, 0x01, 0x01, 0x01, focusOnVoice ? 0x01 : 0x00, clamped,
-                ])
-            case .off:
-                return Data([MDRCommandID.ncAsmSetParam.rawValue, format.rawValue, 0x01, 0x00, 0x00, 0x00, 0x00])
-            }
+            payload.append(contentsOf: [settings?.focusOnVoice == true ? 0x01 : 0x00, UInt8(settings?.level ?? 0)])
         }
+        return payload
     }
 
     public var commandByte: UInt8 {
@@ -285,7 +288,8 @@ public enum IncomingEvent: Equatable, Sendable {
     case supportFunctions(Data)
     case audioCodec(AudioCodec)
     case battery(BatteryStatus)
-    case noiseControl(NoiseControlMode, format: NCASMFormat)
+    /// A `nil` mode is one this app does not know. `ambient` carries the settings reported outside Ambient mode.
+    case noiseControl(NoiseControlMode?, format: NCASMFormat, ambient: AmbientSettings? = nil)
     case equalizer(EqualizerState)
     case dseeExtreme(Bool)
     case speakToChat(Bool)

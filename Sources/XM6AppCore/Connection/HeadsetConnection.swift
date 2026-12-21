@@ -1,54 +1,9 @@
-import AppKit
 import Combine
 import Foundation
 import XM6Protocol
 
-public struct ProtocolLogEntry: Identifiable, Equatable, Sendable {
-    public let id = UUID()
-    public let direction: LogDirection
-    public let summary: String
-    public let hex: String
-
-    public init(direction: LogDirection, summary: String, hex: String) {
-        self.direction = direction
-        self.summary = summary
-        self.hex = hex
-    }
-}
-
-/// Configuration for `HeadsetConnection` timers and auto-reconnect behavior.
-public struct HeadsetConnectionConfig: Sendable {
-    public let ackTimeoutNanoseconds: UInt64
-    public let handshakeTimeoutNanoseconds: UInt64
-    public let batteryPollIntervalNanoseconds: UInt64
-    public let reconnectDelaysNanoseconds: [UInt64]
-    public let autoConnectOnLaunch: Bool
-    public let observeSystemWake: Bool
-
-    public init(
-        ackTimeoutNanoseconds: UInt64 = 1_500_000_000,
-        handshakeTimeoutNanoseconds: UInt64 = 5_000_000_000,
-        batteryPollIntervalNanoseconds: UInt64 = 60_000_000_000,
-        reconnectDelaysNanoseconds: [UInt64] = [
-            2_000_000_000,
-            5_000_000_000,
-            10_000_000_000,
-            20_000_000_000,
-        ],
-        autoConnectOnLaunch: Bool = true,
-        observeSystemWake: Bool = true
-    ) {
-        self.ackTimeoutNanoseconds = ackTimeoutNanoseconds
-        self.handshakeTimeoutNanoseconds = handshakeTimeoutNanoseconds
-        self.batteryPollIntervalNanoseconds = batteryPollIntervalNanoseconds
-        self.reconnectDelaysNanoseconds = reconnectDelaysNanoseconds
-        self.autoConnectOnLaunch = autoConnectOnLaunch
-        self.observeSystemWake = observeSystemWake
-    }
-}
-
 /// `@MainActor` connection coordinator owning `BluetoothTransport`, `MDRSession`,
-/// ACK/handshake/poll timers, auto-reconnect backoff, and the protocol log ring buffer.
+/// ACK/handshake/poll/deadline timers, and the protocol log ring buffer.
 @MainActor
 public final class HeadsetConnection: ObservableObject {
     @Published public private(set) var connectionState: ConnectionState = .disconnected
@@ -58,8 +13,10 @@ public final class HeadsetConnection: ObservableObject {
     @Published public private(set) var logs: [ProtocolLogEntry] = []
 
     public var detectedNcAsmFormat: NCASMFormat { session.detectedNcAsmFormat }
+    public var isBluetoothAvailable: Bool { transport.isBluetoothAvailable }
+    public var connectedDeviceID: String? { connectionState.isConnected ? activeDeviceInfo?.id : nil }
 
-    private let transport: BluetoothTransport
+    let transport: BluetoothTransport
     private let config: HeadsetConnectionConfig
     private var session = MDRSession()
 
@@ -67,13 +24,16 @@ public final class HeadsetConnection: ObservableObject {
     private var ackTimeoutTask: Task<Void, Never>?
     private var handshakeTimeoutTask: Task<Void, Never>?
     private var batteryPollTask: Task<Void, Never>?
-    private var reconnectTask: Task<Void, Never>?
-    private var wakeCancellable: AnyCancellable?
+    private var connectDeadlineTask: Task<Void, Never>?
+    private var stabilityTask: Task<Void, Never>?
+    var retryTask: Task<Void, Never>?
+    var wakeCancellable: AnyCancellable?
 
+    var reconnectPolicy: ReconnectPolicy
+    private(set) var lastAttemptedDevice: BluetoothDeviceInfo?
     private var activeDeviceInfo: BluetoothDeviceInfo?
-    private var lastAutoReconnectDevice: BluetoothDeviceInfo?
-    private var reconnectAttempt = 0
-    private var suppressAutoReconnect = false
+    /// Changes on every teardown, so effects of a torn-down session are dropped.
+    private var sessionEpoch = 0
     private let maxLogEntries = 120
 
     public init(
@@ -82,6 +42,7 @@ public final class HeadsetConnection: ObservableObject {
     ) {
         self.transport = transport
         self.config = config
+        self.reconnectPolicy = ReconnectPolicy(delaysNanoseconds: config.reconnectDelaysNanoseconds)
         bindTransportCallbacks()
         refreshPairedDevices()
 
@@ -101,12 +62,10 @@ public final class HeadsetConnection: ObservableObject {
 
     public func refreshPairedDevices() {
         pairedDevices = transport.pairedDevices()
-        if selectedDevice == nil || !pairedDevices.contains(where: { $0.id == selectedDevice?.id }) {
-            selectedDevice =
-                pairedDevices.first(where: { $0.isLikelyXM6 })
-                ?? pairedDevices.first(where: { $0.isLikelySonyHeadset })
-                ?? pairedDevices.first
-        }
+        selectedDevice =
+            pairedDevices.first(where: { $0.id == selectedDevice?.id })
+            ?? pairedDevices.first(where: { $0.isLikelyXM6 })
+            ?? pairedDevices.first(where: { $0.isLikelySonyHeadset })
     }
 
     public func connectSelectedDevice() {
@@ -114,7 +73,15 @@ public final class HeadsetConnection: ObservableObject {
             refreshPairedDevices()
         }
         guard let device = selectedDevice else {
-            connectionState = .failed(reason: "No paired Bluetooth devices found.")
+            let reason: String
+            if !transport.isBluetoothAvailable {
+                reason = TransportError.bluetoothUnavailable.localizedDescription
+            } else if pairedDevices.isEmpty {
+                reason = "No paired Bluetooth devices found."
+            } else {
+                reason = "No supported Sony headset found. Choose a device."
+            }
+            connectionState = .failed(reason: reason)
             return
         }
         connect(to: device)
@@ -122,29 +89,17 @@ public final class HeadsetConnection: ObservableObject {
 
     public func connect(to device: BluetoothDeviceInfo) {
         selectedDevice = device
-        lastAutoReconnectDevice = device
-        suppressAutoReconnect = false
-        reconnectAttempt = 0
-        reconnectTask?.cancel()
-        reconnectTask = nil
-
+        _ = reconnectPolicy.handle(.userConnected)
         startConnectionAttempt(to: device)
     }
 
     public func disconnect() {
-        suppressAutoReconnect = true
-        tearDownConnection(
-            targetState: .disconnected,
-            logMessage: "Disconnected by user.",
-            scheduleReconnect: false
-        )
+        stopReconnecting()
+        tearDownConnection(targetState: .disconnected, logMessage: "Disconnected by user.")
     }
 
     public func sendCommands(_ commands: [OutgoingCommand]) {
         guard connectionState.isConnected || connectionState.isBusy else { return }
-        if commands.contains(.powerOff) {
-            suppressAutoReconnect = true
-        }
         let effects = session.enqueue(commands)
         process(effects)
     }
@@ -179,29 +134,39 @@ public final class HeadsetConnection: ObservableObject {
 
     // MARK: - Internal Connection & Session Wiring
 
-    private func startConnectionAttempt(to device: BluetoothDeviceInfo) {
-        tearDownConnection(targetState: .connecting(deviceName: device.name), logMessage: nil, scheduleReconnect: false)
+    func startConnectionAttempt(to device: BluetoothDeviceInfo) {
+        cancelRetry()
+        tearDownConnection(targetState: .connecting(deviceName: device.name), logMessage: nil)
+        _ = reconnectPolicy.handle(.attemptStarted)
+        lastAttemptedDevice = device
         activeDeviceInfo = device
         appendLog(direction: .info, summary: "Opening RFCOMM to \(device.name) (\(device.address))", hex: "")
+        startConnectDeadline(deviceName: device.name)
 
         connectTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 try await self.transport.connect(to: device)
-                guard !Task.isCancelled else { return }
-                let resetEffects = self.session.reset()
-                self.process(resetEffects)
-                self.connectionState = .handshaking(deviceName: device.name)
+                guard !Task.isCancelled else {
+                    // No attempt or session owns the transport, so a late channel must not stay open.
+                    if !self.connectionState.isConnected && !self.connectionState.isBusy {
+                        self.transport.disconnect()
+                    }
+                    return
+                }
+                self.connectDeadlineTask?.cancel()
+                // Data delivered while `connect` was returning may already have completed it.
+                if !self.session.hasCompletedHandshake {
+                    self.connectionState = .handshaking(deviceName: device.name)
+                    self.startHandshakeTimeout(deviceName: device.name)
+                }
                 self.appendLog(direction: .info, summary: "RFCOMM connected; starting MDR V2 handshake", hex: "")
-                self.startHandshakeTimeout(deviceName: device.name)
-                let syncEffects = self.session.enqueue(MDRSession.initialSyncCommands)
-                self.process(syncEffects)
+                self.process(self.session.enqueue(MDRSession.initialSyncCommands))
             } catch {
                 guard !Task.isCancelled else { return }
-                self.tearDownConnection(
-                    targetState: .failed(reason: error.localizedDescription),
-                    logMessage: "Connect failed: \(error.localizedDescription)",
-                    scheduleReconnect: !self.suppressAutoReconnect
+                self.failAttempt(
+                    reason: error.localizedDescription,
+                    logMessage: "Connect failed: \(error.localizedDescription)"
                 )
             }
         }
@@ -215,28 +180,32 @@ public final class HeadsetConnection: ObservableObject {
         }
 
         transport.onDisconnected = { [weak self] reason in
-            guard let self else { return }
-            self.tearDownConnection(
-                targetState: .disconnected,
-                logMessage: reason ?? "RFCOMM channel closed.",
-                scheduleReconnect: !self.suppressAutoReconnect
-            )
+            self?.handleUnexpectedDrop(logMessage: reason ?? "RFCOMM channel closed.")
+        }
+
+        transport.onDeviceConnected = { [weak self] id in
+            self?.deviceConnected(id: id)
+        }
+
+        transport.onDeviceDisconnected = { [weak self] id in
+            self?.deviceDisconnected(id: id)
         }
     }
 
-    private func tearDownConnection(
-        targetState: ConnectionState,
-        logMessage: String?,
-        scheduleReconnect: Bool
-    ) {
+    func tearDownConnection(targetState: ConnectionState, logMessage: String?) {
+        sessionEpoch += 1
         connectTask?.cancel()
         connectTask = nil
+        connectDeadlineTask?.cancel()
+        connectDeadlineTask = nil
         ackTimeoutTask?.cancel()
         ackTimeoutTask = nil
         handshakeTimeoutTask?.cancel()
         handshakeTimeoutTask = nil
         batteryPollTask?.cancel()
         batteryPollTask = nil
+        stabilityTask?.cancel()
+        stabilityTask = nil
 
         transport.disconnect()
         _ = session.reset()
@@ -247,18 +216,18 @@ public final class HeadsetConnection: ObservableObject {
         if let logMessage {
             appendLog(direction: .info, summary: logMessage, hex: "")
         }
-
-        if scheduleReconnect {
-            scheduleAutoReconnectIfEligible()
-        }
     }
 
     private func process(_ effects: [SessionEffect]) {
+        let epoch = sessionEpoch
         for effect in effects {
+            guard epoch == sessionEpoch else { return }
             switch effect {
-            case .sendWireData(let data, let description):
+            case .sendWireData(let data, let kind, let description):
                 do {
                     try transport.send(data)
+                } catch TransportError.channelNotOpen {
+                    handleUnexpectedDrop(logMessage: "TX error (\(description)): RFCOMM channel is not open.")
                 } catch {
                     appendLog(
                         direction: .info,
@@ -266,7 +235,7 @@ public final class HeadsetConnection: ObservableObject {
                         hex: data.hexString
                     )
                     // Roll back pending optimistic state if a command (not an ACK) failed to transmit.
-                    if !description.hasPrefix("ACK") {
+                    if kind == .command {
                         let rollbackEffects = session.handleSendFailure()
                         process(rollbackEffects)
                     }
@@ -282,10 +251,10 @@ public final class HeadsetConnection: ObservableObject {
             case .handshakeCompleted:
                 handshakeTimeoutTask?.cancel()
                 handshakeTimeoutTask = nil
-                reconnectAttempt = 0
                 let name = session.state.deviceName ?? activeDeviceInfo?.name ?? "WH-1000XM6"
                 connectionState = .connected(deviceName: name)
                 startBatteryPolling()
+                startStabilityTimer()
 
             case .stateChanged:
                 headsetState = session.state
@@ -296,6 +265,9 @@ public final class HeadsetConnection: ObservableObject {
             case .receivedEvent:
                 break
 
+            case .linkUnresponsive:
+                handleUnexpectedDrop(logMessage: "Link unresponsive: commands went unacknowledged.")
+
             case .protocolError(let error):
                 appendLog(direction: .info, summary: "Protocol: \(error.localizedDescription)", hex: "")
 
@@ -305,7 +277,7 @@ public final class HeadsetConnection: ObservableObject {
         }
     }
 
-    // MARK: - Timers & Auto-Reconnect
+    // MARK: - Timers
 
     private func startAckTimer() {
         ackTimeoutTask?.cancel()
@@ -324,10 +296,9 @@ public final class HeadsetConnection: ObservableObject {
         handshakeTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: timeout)
             guard !Task.isCancelled, let self, !self.session.hasCompletedHandshake else { return }
-            self.tearDownConnection(
-                targetState: .failed(reason: "\(deviceName) did not respond to MDR V2 handshake."),
-                logMessage: "Handshake timed out for \(deviceName).",
-                scheduleReconnect: !self.suppressAutoReconnect
+            self.failAttempt(
+                reason: "\(deviceName) did not respond to MDR V2 handshake.",
+                logMessage: "Handshake timed out for \(deviceName)."
             )
         }
     }
@@ -344,54 +315,29 @@ public final class HeadsetConnection: ObservableObject {
         }
     }
 
-    private func scheduleAutoReconnectIfEligible() {
-        guard !suppressAutoReconnect,
-            let target = lastAutoReconnectDevice,
-            reconnectAttempt < config.reconnectDelaysNanoseconds.count
-        else { return }
-
-        let delay = config.reconnectDelaysNanoseconds[reconnectAttempt]
-        reconnectAttempt += 1
-        let attemptNumber = reconnectAttempt
-        let seconds = Double(delay) / 1_000_000_000
-        appendLog(
-            direction: .info,
-            summary: String(format: "Auto-reconnect #%d to %@ in %.1fs", attemptNumber, target.name, seconds),
-            hex: ""
-        )
-
-        reconnectTask?.cancel()
-        reconnectTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delay)
-            guard !Task.isCancelled, let self, !self.suppressAutoReconnect else { return }
-            self.refreshPairedDevices()
-            if let refreshed = self.pairedDevices.first(where: { $0.id == target.id }) {
-                self.startConnectionAttempt(to: refreshed)
-            }
+    private func startConnectDeadline(deviceName: String) {
+        let timeout = config.connectTimeoutNanoseconds
+        connectDeadlineTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: timeout)
+            guard !Task.isCancelled, let self else { return }
+            self.failAttempt(
+                reason: "Timed out connecting to \(deviceName).",
+                logMessage: "Connect timed out for \(deviceName)."
+            )
         }
     }
 
-    private func observeWakeNotifications() {
-        wakeCancellable = NSWorkspace.shared.notificationCenter
-            .publisher(for: NSWorkspace.didWakeNotification)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self,
-                    !self.suppressAutoReconnect,
-                    !self.connectionState.isConnected,
-                    !self.connectionState.isBusy
-                else { return }
-                self.refreshPairedDevices()
-                if let target = self.lastAutoReconnectDevice ?? self.selectedDevice,
-                    target.isLikelySonyHeadset
-                {
-                    self.reconnectAttempt = 0
-                    self.startConnectionAttempt(to: target)
-                }
-            }
+    private func startStabilityTimer() {
+        stabilityTask?.cancel()
+        let duration = config.stableConnectionNanoseconds
+        stabilityTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: duration)
+            guard !Task.isCancelled, let self else { return }
+            _ = self.reconnectPolicy.handle(.stable)
+        }
     }
 
-    private func appendLog(direction: LogDirection, summary: String, hex: String) {
+    func appendLog(direction: LogDirection, summary: String, hex: String) {
         logs.append(ProtocolLogEntry(direction: direction, summary: summary, hex: hex))
         if logs.count > maxLogEntries {
             logs.removeFirst(logs.count - maxLogEntries)

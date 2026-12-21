@@ -37,6 +37,12 @@ struct SoundTabView: View {
                         }
                     }
 
+                    if viewModel.headsetState.noiseControl == nil {
+                        Text("Current mode not reported by the headset.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+
                     if case .ambientSound(let level, let focusOnVoice, let autoAmbient) = viewModel.headsetState.noiseControl {
                         Divider()
                             .opacity(0.6)
@@ -50,20 +56,16 @@ struct SoundTabView: View {
                                 icon: "person.wave.2",
                                 title: "Focus on Voice",
                                 subtitle: "Pass through speech while reducing noise",
-                                isOn: Binding(
-                                    get: { focusOnVoice },
-                                    set: { viewModel.setFocusOnVoice($0) }
-                                )
+                                value: focusOnVoice,
+                                onChange: { viewModel.setFocusOnVoice($0) }
                             )
 
                             ControlToggleRow(
                                 icon: "sparkles",
                                 title: "Auto Ambient Sound",
                                 subtitle: "Adapt level automatically to surroundings",
-                                isOn: Binding(
-                                    get: { autoAmbient },
-                                    set: { viewModel.setAutoAmbient($0) }
-                                )
+                                value: autoAmbient,
+                                onChange: { viewModel.setAutoAmbient($0) }
                             )
                         }
                     }
@@ -75,20 +77,17 @@ struct SoundTabView: View {
                     icon: "hifispeaker.fill",
                     title: "DSEE Extreme",
                     subtitle: "AI upscaling for compressed audio",
-                    isOn: Binding(
-                        get: { viewModel.headsetState.smartFeatures.dseeExtremeEnabled ?? false },
-                        set: { viewModel.setDSEE($0) }
-                    )
+                    value: viewModel.headsetState.smartFeatures.dseeExtremeEnabled,
+                    onChange: { viewModel.setDSEE($0) }
                 )
-                .disabled(viewModel.headsetState.smartFeatures.dseeExtremeEnabled == nil)
             }
         }
     }
 }
 
 private final class AmbientDragState: ObservableObject {
-    @Published var isEditing = false
-    @Published var draftLevel: Double = 15
+    /// Non-nil only between the pointer going down and up.
+    @Published var draftLevel: Double?
 }
 
 /// Native macOS slider for Ambient Sound level (1–20) with isolated draft state
@@ -100,7 +99,14 @@ private struct AmbientLevelControl: View {
     @StateObject private var drag = AmbientDragState()
 
     private var displayedLevel: Int {
-        drag.isEditing ? Int(drag.draftLevel.rounded()) : level
+        drag.draftLevel.map { Int($0.rounded()) } ?? level
+    }
+
+    private func step(by delta: Int) {
+        let next = NoiseControlMode.clampedAmbientLevel(displayedLevel + delta)
+        if next != displayedLevel {
+            onCommit(next, true)
+        }
     }
 
     var body: some View {
@@ -120,10 +126,7 @@ private struct AmbientLevelControl: View {
 
             HStack(spacing: 8) {
                 Button {
-                    let next = NoiseControlMode.clampedAmbientLevel(displayedLevel - 1)
-                    if next != displayedLevel {
-                        onCommit(next, true)
-                    }
+                    step(by: -1)
                 } label: {
                     Image(systemName: "minus")
                         .font(.system(size: 10, weight: .bold))
@@ -131,16 +134,20 @@ private struct AmbientLevelControl: View {
                         .background(Circle().fill(Color.primary.opacity(0.08)))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Decrease ambient level")
                 .disabled(displayedLevel <= NoiseControlMode.minAmbientLevel)
 
                 Slider(
                     value: Binding(
-                        get: { drag.isEditing ? drag.draftLevel : Double(level) },
+                        get: { drag.draftLevel ?? Double(level) },
                         set: { newValue in
-                            drag.isEditing = true
-                            drag.draftLevel = newValue
                             let stepped = NoiseControlMode.clampedAmbientLevel(Int(newValue.rounded()))
-                            onCommit(stepped, false)
+                            // A keyboard change has no editing-ended callback, so it must not open a draft.
+                            let isDragging = drag.draftLevel != nil
+                            if isDragging {
+                                drag.draftLevel = newValue
+                            }
+                            onCommit(stepped, !isDragging)
                         }
                     ),
                     in: Double(NoiseControlMode.minAmbientLevel)...Double(NoiseControlMode.maxAmbientLevel),
@@ -148,21 +155,29 @@ private struct AmbientLevelControl: View {
                     onEditingChanged: { editing in
                         if editing {
                             drag.draftLevel = Double(level)
-                            drag.isEditing = true
-                        } else {
-                            let finalLevel = NoiseControlMode.clampedAmbientLevel(Int(drag.draftLevel.rounded()))
-                            drag.isEditing = false
-                            onCommit(finalLevel, true)
+                        } else if let draft = drag.draftLevel {
+                            drag.draftLevel = nil
+                            let final = NoiseControlMode.clampedAmbientLevel(Int(draft.rounded()))
+                            if final != level {
+                                onCommit(final, true)
+                            }
                         }
                     }
                 )
                 .controlSize(.small)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Ambient Level")
+                .accessibilityValue("\(displayedLevel) of \(NoiseControlMode.maxAmbientLevel)")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: step(by: 1)
+                    case .decrement: step(by: -1)
+                    @unknown default: break
+                    }
+                }
 
                 Button {
-                    let next = NoiseControlMode.clampedAmbientLevel(displayedLevel + 1)
-                    if next != displayedLevel {
-                        onCommit(next, true)
-                    }
+                    step(by: 1)
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 10, weight: .bold))
@@ -170,6 +185,7 @@ private struct AmbientLevelControl: View {
                         .background(Circle().fill(Color.primary.opacity(0.08)))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Increase ambient level")
                 .disabled(displayedLevel >= NoiseControlMode.maxAmbientLevel)
             }
         }

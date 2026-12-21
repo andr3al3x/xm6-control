@@ -11,6 +11,8 @@ final class StatusBarController: NSObject {
     private let statusItem: NSStatusItem
     private let popover: NSPopover
     private var cancellables = Set<AnyCancellable>()
+    private var appearanceObservation: NSKeyValueObservation?
+    private var renderedColorScheme: ColorScheme?
 
     init(viewModel: HeadsetViewModel) {
         self.viewModel = viewModel
@@ -28,8 +30,8 @@ final class StatusBarController: NSObject {
         popover.behavior = .transient
         popover.animates = true
         let hostingController = NSHostingController(rootView: MenuBarContentView(viewModel: viewModel))
+        hostingController.sizingOptions = [.preferredContentSize]
         popover.contentViewController = hostingController
-        updatePopoverSize()
     }
 
     private func configureStatusButton() {
@@ -37,31 +39,37 @@ final class StatusBarController: NSObject {
         button.target = self
         button.action = #selector(handleStatusButtonClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        appearanceObservation = button.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, let button = self.statusItem.button,
+                    Self.colorScheme(of: button) != self.renderedColorScheme
+                else { return }
+                self.updateStatusIcon()
+            }
+        }
     }
 
     private func observeState() {
-        viewModel.connection.$connectionState
-            .merge(with: viewModel.connection.$headsetState.map { _ in self.viewModel.connectionState })
+        viewModel.connection.$connectionState.map { _ in }
+            .merge(
+                with: viewModel.connection.$headsetState.map { _ in },
+                viewModel.connection.$pairedDevices.map { _ in }
+            )
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] in
                 self?.updateStatusIcon()
-                self?.updatePopoverSize()
             }
             .store(in: &cancellables)
     }
 
-    private func updatePopoverSize() {
-        let targetHeight: CGFloat = viewModel.connectionState.isConnected ? 464 : 230
-        let targetSize = NSSize(width: 356, height: targetHeight)
-        if popover.contentSize != targetSize {
-            popover.contentSize = targetSize
-        }
+    private static func colorScheme(of button: NSStatusBarButton) -> ColorScheme {
+        button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
     }
 
     private func updateStatusIcon() {
         guard let button = statusItem.button else { return }
-        let bestMatch = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
-        let colorScheme: ColorScheme = (bestMatch == .darkAqua) ? .dark : .light
+        let colorScheme = Self.colorScheme(of: button)
+        renderedColorScheme = colorScheme
 
         button.image = MenuBarIconRenderer.makeMenuBarImage(
             iconName: viewModel.menuBarIconName,
@@ -70,6 +78,7 @@ final class StatusBarController: NSObject {
             colorScheme: colorScheme
         )
         button.toolTip = viewModel.menuBarAccessibilityLabel
+        button.setAccessibilityLabel(viewModel.menuBarAccessibilityLabel)
     }
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
@@ -96,6 +105,7 @@ final class StatusBarController: NSObject {
         if popover.isShown {
             popover.performClose(sender)
         } else {
+            viewModel.refreshLaunchAtLoginStatus()
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
@@ -106,85 +116,19 @@ final class StatusBarController: NSObject {
 
     private func showContextMenu() {
         let menu = NSMenu()
+        // Otherwise AppKit enables every item that has a target, overriding `isEnabled`.
+        menu.autoenablesItems = false
 
         // Header status line
-        let titleItem = NSMenuItem(title: statusMenuTitle(), action: nil, keyEquivalent: "")
+        let titleItem = NSMenuItem(title: viewModel.menuStatusTitle, action: nil, keyEquivalent: "")
         titleItem.isEnabled = false
         menu.addItem(titleItem)
         menu.addItem(.separator())
 
         if viewModel.connectionState.isConnected {
-            // Noise Control quick actions
-            menu.addItem(
-                makeActionItem(
-                    title: "Noise Canceling (ANC)",
-                    action: #selector(selectANC),
-                    checked: viewModel.headsetState.noiseControl?.kind == .noiseCanceling
-                ))
-            menu.addItem(
-                makeActionItem(
-                    title: "Ambient Sound",
-                    action: #selector(selectAmbient),
-                    checked: viewModel.headsetState.noiseControl?.kind == .ambientSound
-                ))
-            menu.addItem(
-                makeActionItem(
-                    title: "Noise Control Off",
-                    action: #selector(selectOff),
-                    checked: viewModel.headsetState.noiseControl?.kind == .off
-                ))
-
-            menu.addItem(.separator())
-
-            // Quick feature toggles
-            menu.addItem(
-                makeActionItem(
-                    title: "DSEE Extreme",
-                    action: #selector(toggleDSEE),
-                    checked: viewModel.headsetState.smartFeatures.dseeExtremeEnabled == true
-                ))
-            menu.addItem(
-                makeActionItem(
-                    title: "Speak-to-Chat",
-                    action: #selector(toggleSpeakToChat),
-                    checked: viewModel.headsetState.smartFeatures.speakToChatEnabled == true
-                ))
-
-            // Curated EQ Profiles submenu
-            let eqSubmenu = NSMenu()
-            for profile in CuratedEQProfile.xm6Profiles {
-                let item = NSMenuItem(
-                    title: "\(profile.name) (\(profile.source))",
-                    action: #selector(selectCuratedEQ(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.representedObject = profile.id
-                if let eq = viewModel.headsetState.equalizer,
-                    eq.preset.isCustom && eq.bands == profile.bands
-                {
-                    item.state = .on
-                }
-                eqSubmenu.addItem(item)
-            }
-            let eqMenuItem = NSMenuItem(title: "EQ Profile", action: nil, keyEquivalent: "")
-            eqMenuItem.submenu = eqSubmenu
-            menu.addItem(eqMenuItem)
-
-            menu.addItem(.separator())
-
-            menu.addItem(makeActionItem(title: "Refresh Status", action: #selector(refreshStatus)))
-            menu.addItem(makeActionItem(title: "Disconnect", action: #selector(disconnectHeadset)))
+            addHeadsetItems(to: menu)
         } else {
-            let connectTitle: String
-            if let device = viewModel.selectedDevice {
-                connectTitle = "Connect to \(device.name)"
-            } else {
-                connectTitle = "Connect"
-            }
-            let connectItem = makeActionItem(title: connectTitle, action: #selector(connectHeadset))
-            connectItem.isEnabled = viewModel.selectedDevice != nil && !viewModel.connectionState.isBusy
-            menu.addItem(connectItem)
+            addConnectionItems(to: menu)
         }
 
         menu.addItem(.separator())
@@ -199,18 +143,96 @@ final class StatusBarController: NSObject {
         statusItem.menu = nil
     }
 
-    private func statusMenuTitle() -> String {
-        guard viewModel.connectionState.isConnected else {
-            return "WH-1000XM6 · Disconnected"
+    private func addHeadsetItems(to menu: NSMenu) {
+        // Noise Control quick actions
+        menu.addItem(
+            makeActionItem(
+                title: "Noise Canceling (ANC)",
+                action: #selector(selectANC),
+                checked: viewModel.headsetState.noiseControl?.kind == .noiseCanceling
+            ))
+        menu.addItem(
+            makeActionItem(
+                title: "Ambient Sound",
+                action: #selector(selectAmbient),
+                checked: viewModel.headsetState.noiseControl?.kind == .ambientSound
+            ))
+        menu.addItem(
+            makeActionItem(
+                title: "Noise Control Off",
+                action: #selector(selectOff),
+                checked: viewModel.headsetState.noiseControl?.kind == .off
+            ))
+
+        menu.addItem(.separator())
+
+        // Quick feature toggles
+        menu.addItem(
+            makeToggleItem(
+                title: "DSEE Extreme",
+                action: #selector(toggleDSEE),
+                value: viewModel.headsetState.smartFeatures.dseeExtremeEnabled
+            ))
+        menu.addItem(
+            makeToggleItem(
+                title: "Speak-to-Chat",
+                action: #selector(toggleSpeakToChat),
+                value: viewModel.headsetState.smartFeatures.speakToChatEnabled
+            ))
+
+        // Curated EQ Profiles submenu
+        let eqSubmenu = NSMenu()
+        for profile in CuratedEQProfile.xm6Profiles {
+            let item = NSMenuItem(
+                title: "\(profile.name) (\(profile.source))",
+                action: #selector(selectCuratedEQ(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = profile.id
+            if let eq = viewModel.headsetState.equalizer,
+                eq.preset.isCustom && eq.bands == profile.bands
+            {
+                item.state = .on
+            }
+            eqSubmenu.addItem(item)
         }
-        var parts = [viewModel.headsetState.deviceName ?? "WH-1000XM6"]
-        if let battery = viewModel.headsetState.battery {
-            parts.append("\(battery.level)%")
+        let eqMenuItem = NSMenuItem(title: "EQ Profile", action: nil, keyEquivalent: "")
+        eqMenuItem.submenu = eqSubmenu
+        menu.addItem(eqMenuItem)
+
+        menu.addItem(.separator())
+
+        menu.addItem(makeActionItem(title: "Refresh Status", action: #selector(refreshStatus)))
+        menu.addItem(makeActionItem(title: "Disconnect", action: #selector(disconnectHeadset)))
+    }
+
+    private func addConnectionItems(to menu: NSMenu) {
+        let connectTitle: String
+        if let device = viewModel.selectedDevice {
+            connectTitle = "Connect to \(device.name)"
+        } else {
+            connectTitle = "Connect"
         }
-        if let codec = viewModel.headsetState.audioCodec?.displayName {
-            parts.append(codec)
+        let connectItem = makeActionItem(title: connectTitle, action: #selector(connectHeadset))
+        connectItem.isEnabled = viewModel.canConnect
+        menu.addItem(connectItem)
+
+        if viewModel.connectionState.isBusy {
+            menu.addItem(makeActionItem(title: "Cancel Connection", action: #selector(disconnectHeadset)))
         }
-        return parts.joined(separator: " · ")
+    }
+
+    private func makeToggleItem(title: String, action: Selector, value: Bool?) -> NSMenuItem {
+        let item = makeActionItem(title: title, action: action)
+        switch ReportedToggle(value) {
+        case .on: item.state = .on
+        case .off: item.state = .off
+        case .unknown:
+            item.state = .mixed
+            item.isEnabled = false
+        }
+        return item
     }
 
     private func makeActionItem(title: String, action: Selector, checked: Bool = false) -> NSMenuItem {
@@ -235,13 +257,15 @@ final class StatusBarController: NSObject {
     }
 
     @objc private func toggleDSEE() {
-        let current = viewModel.headsetState.smartFeatures.dseeExtremeEnabled ?? false
-        viewModel.setDSEE(!current)
+        guard let value = ReportedToggle(viewModel.headsetState.smartFeatures.dseeExtremeEnabled).toggledValue
+        else { return }
+        viewModel.setDSEE(value)
     }
 
     @objc private func toggleSpeakToChat() {
-        let current = viewModel.headsetState.smartFeatures.speakToChatEnabled ?? false
-        viewModel.setSpeakToChat(!current)
+        guard let value = ReportedToggle(viewModel.headsetState.smartFeatures.speakToChatEnabled).toggledValue
+        else { return }
+        viewModel.setSpeakToChat(value)
     }
 
     @objc private func selectCuratedEQ(_ sender: NSMenuItem) {

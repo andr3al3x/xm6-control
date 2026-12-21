@@ -6,6 +6,10 @@ import XM6Protocol
 struct MenuBarContentView: View {
     @ObservedObject var viewModel: HeadsetViewModel
 
+    private static let width: CGFloat = 356
+    /// Keeps the popover from changing height between tabs; taller content still grows it.
+    private static let connectedMinHeight: CGFloat = 481
+
     var body: some View {
         VStack(spacing: 10) {
             headerSection
@@ -32,7 +36,9 @@ struct MenuBarContentView: View {
             Spacer(minLength: 0)
         }
         .padding(14)
-        .frame(width: 356, height: viewModel.connectionState.isConnected ? 464 : 230, alignment: .top)
+        .frame(width: Self.width)
+        .frame(minHeight: viewModel.connectionState.isConnected ? Self.connectedMinHeight : nil, alignment: .top)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Header
@@ -53,7 +59,7 @@ struct MenuBarContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.headsetState.deviceName ?? viewModel.selectedDevice?.name ?? "Sony WH-1000XM6")
+                Text(viewModel.displayDeviceName ?? "Sony WH-1000XM6")
                     .font(.system(size: 13.5, weight: .semibold))
                     .lineLimit(1)
 
@@ -61,7 +67,7 @@ struct MenuBarContentView: View {
                     Circle()
                         .fill(statusDotColor)
                         .frame(width: 6.5, height: 6.5)
-                    Text(headerSubtitle)
+                    Text(viewModel.status.title)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -98,17 +104,8 @@ struct MenuBarContentView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Refresh headset status")
+                .accessibilityLabel("Refresh headset status")
             }
-        }
-    }
-
-    private var headerSubtitle: String {
-        switch viewModel.connectionState {
-        case .connected: return "Connected"
-        case .connecting: return "Connecting…"
-        case .handshaking: return "Syncing…"
-        case .disconnected: return "Disconnected"
-        case .failed: return "Connection failed"
         }
     }
 
@@ -138,6 +135,7 @@ struct MenuBarContentView: View {
                             Text(reason)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -147,23 +145,32 @@ struct MenuBarContentView: View {
                         )
                     }
 
-                    Button {
-                        viewModel.connectSelectedDevice()
-                    } label: {
-                        HStack(spacing: 6) {
-                            if viewModel.connectionState.isBusy {
-                                ProgressView()
-                                    .controlSize(.small)
+                    HStack(spacing: 8) {
+                        Button {
+                            viewModel.connectSelectedDevice()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if viewModel.connectionState.isBusy {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Text(viewModel.connectionState.isBusy ? viewModel.status.title : "Connect")
+                                    .font(.system(size: 12.5, weight: .semibold))
                             }
-                            Text(viewModel.connectionState.isBusy ? "Connecting…" : "Connect")
-                                .font(.system(size: 12.5, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 3)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 3)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!viewModel.canConnect)
+
+                        if viewModel.connectionState.isBusy {
+                            Button("Cancel") {
+                                viewModel.disconnect()
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
-                    .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
-                    .disabled(viewModel.selectedDevice == nil || viewModel.connectionState.isBusy)
                 }
             }
 

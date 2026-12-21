@@ -4,68 +4,17 @@ import XM6AppCore
 import XM6Protocol
 
 @MainActor
-private final class FakeBluetoothTransport: BluetoothTransport {
-    var onDataReceived: ((Data) -> Void)?
-    var onDisconnected: ((String?) -> Void)?
-
-    var devices: [BluetoothDeviceInfo]
-    var connectError: Error?
-    var sendError: Error?
-
-    private(set) var sentFrames: [Data] = []
-    private(set) var connectCalls: [BluetoothDeviceInfo] = []
-    private(set) var disconnectCount = 0
-
-    private var rxSequence: UInt8 = 0
-
-    init(devices: [BluetoothDeviceInfo] = []) {
-        self.devices = devices
-    }
-
-    func pairedDevices() -> [BluetoothDeviceInfo] {
-        devices
-    }
-
-    func connect(to device: BluetoothDeviceInfo) async throws {
-        connectCalls.append(device)
-        if let connectError {
-            throw connectError
-        }
-    }
-
-    func disconnect() {
-        disconnectCount += 1
-    }
-
-    func send(_ data: Data) throws {
-        if let sendError {
-            throw sendError
-        }
-        sentFrames.append(data)
-    }
-
-    func simulateIncomingPayload(_ payload: Data, dataType: MDRDataType = .dataMdr) {
-        let frame = MDRFrame(dataType: dataType, sequenceNumber: rxSequence, payload: payload)
-        rxSequence ^= 0x01
-        onDataReceived?(frame.encode())
-    }
-
-    func simulateAck(forReceivedSequence sequenceNumber: UInt8) {
-        let ack = MDRFrame.ack(forReceivedSequence: sequenceNumber)
-        onDataReceived?(ack.encode())
-    }
-
-    func simulateDisconnect(reason: String? = nil) {
-        onDisconnected?(reason)
-    }
-}
-
-@MainActor
-private final class FakeLaunchAtLoginManager: LaunchAtLoginManaging {
+final class FakeLaunchAtLoginManager: LaunchAtLoginManaging {
     var isEnabled = false
+    var requiresApproval = false
+    private(set) var openedSettingsCount = 0
 
     func setEnabled(_ enabled: Bool) throws {
         isEnabled = enabled
+    }
+
+    func openLoginItemsSettings() {
+        openedSettingsCount += 1
     }
 }
 
@@ -101,7 +50,7 @@ struct HeadsetConnectionTests {
 
     private static func makeBatteryPayload(level: UInt8, isCharging: Bool) -> Data {
         Data([
-            MDRCommandID.powerNtfyParam.rawValue,
+            MDRCommandID.powerNtfyStatus.rawValue,
             MDRInquiredType.powerBattery,
             level,
             isCharging ? 0x01 : 0x00,

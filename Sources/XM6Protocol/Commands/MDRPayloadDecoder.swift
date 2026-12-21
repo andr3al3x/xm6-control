@@ -21,8 +21,10 @@ public enum MDRPayloadDecoder {
             return .supportFunctions(Data(bytes.dropFirst(2)))
         case .commonRetStatus, .commonNtfyStatus:
             return try decodeCommonStatus(bytes, rawCmd: rawCmd, payload: payload)
+        case .powerRetStatus, .powerNtfyStatus:
+            return try decodePowerStatus(bytes, rawCmd: rawCmd, payload: payload)
         case .powerRetParam, .powerNtfyParam:
-            return try decodePower(bytes, rawCmd: rawCmd, payload: payload)
+            return try decodePowerParam(bytes, rawCmd: rawCmd, payload: payload)
         case .ncAsmRetParam, .ncAsmNtfyParam:
             return try decodeNoiseControl(bytes, rawCmd: rawCmd, payload: payload)
         case .eqRetParam, .eqNtfyParam:
@@ -75,21 +77,30 @@ public enum MDRPayloadDecoder {
         return .unhandled(command: rawCmd, payload: payload)
     }
 
-    private static func decodePower(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
+    private static func decodePowerStatus(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
         guard bytes.count >= 3 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Power payload too short")
+            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Power status payload too short")
         }
-        switch bytes[1] {
-        case MDRInquiredType.powerBattery:
-            guard bytes.count >= 4 else {
-                throw ProtocolError.malformedPayload(command: rawCmd, detail: "Battery payload < 4 bytes")
-            }
-            return .battery(BatteryStatus(level: Int(bytes[2]), isCharging: bytes[3] != 0x00))
-        case MDRInquiredType.powerAutoPowerOff:
-            return .autoPowerOff(AutoPowerOffMode(wireByte: bytes[2]))
-        default:
+        guard bytes[1] == MDRInquiredType.powerBattery else {
             return .unhandled(command: rawCmd, payload: payload)
         }
+        guard bytes.count >= 4 else {
+            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Battery payload < 4 bytes")
+        }
+        guard bytes[2] <= 100 else {
+            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Battery level above 100")
+        }
+        return .battery(BatteryStatus(level: Int(bytes[2]), isCharging: boolean(bytes[3])))
+    }
+
+    private static func decodePowerParam(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
+        guard bytes.count >= 3 else {
+            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Power parameter payload too short")
+        }
+        guard bytes[1] == MDRInquiredType.powerAutoPowerOff else {
+            return .unhandled(command: rawCmd, payload: payload)
+        }
+        return .autoPowerOff(AutoPowerOffMode(wireByte: bytes[2]))
     }
 
     private static func decodeNoiseControl(_ bytes: [UInt8], rawCmd: UInt8, payload: Data) throws -> IncomingEvent {
@@ -99,26 +110,49 @@ public enum MDRPayloadDecoder {
         guard let format = NCASMFormat(rawValue: bytes[1]) else {
             return .unhandled(command: rawCmd, payload: payload)
         }
-        guard bytes[3] != 0x00 else {
-            return .noiseControl(.off, format: format)
+        let isOn = try requireBoolean(bytes[3], rawCmd: rawCmd)
+        let settings = decodeAmbientSettings(bytes, format: format)
+        let isLevelInRange =
+            bytes.count >= 7
+            && (NoiseControlMode.minAmbientLevel...NoiseControlMode.maxAmbientLevel).contains(Int(bytes[6]))
+        let retained = isLevelInRange ? settings : nil
+        guard isOn else {
+            return .noiseControl(.off, format: format, ambient: retained)
         }
-        guard bytes[4] == 0x01 else {
-            return .noiseControl(.noiseCanceling, format: format)
+        switch bytes[4] {
+        case 0x00: return .noiseControl(.noiseCanceling, format: format, ambient: retained)
+        case 0x01: break
+        default: return .noiseControl(nil, format: format, ambient: retained)
         }
-        guard bytes.count >= 7 else {
-            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Ambient payload missing voice/level bytes")
+        guard let settings else {
+            throw ProtocolError.malformedPayload(command: rawCmd, detail: "Ambient voice/level bytes missing or invalid")
         }
-        let focusOnVoice = bytes[5] != 0x00
-        let level = Int(bytes[6])
-        let autoAmbient = (format == .xm6 && bytes.count >= 8) ? (bytes[7] != 0x00) : false
         return .noiseControl(
-            .ambientSound(
-                level: NoiseControlMode.clampedAmbientLevel(level),
-                focusOnVoice: focusOnVoice,
-                autoAmbient: autoAmbient
-            ),
+            .ambientSound(level: settings.level, focusOnVoice: settings.focusOnVoice, autoAmbient: settings.autoAmbient),
             format: format
         )
+    }
+
+    private static func decodeAmbientSettings(_ bytes: [UInt8], format: NCASMFormat) -> AmbientSettings? {
+        guard bytes.count >= 7, let focusOnVoice = boolean(bytes[5]) else { return nil }
+        let hasAuto = format == .xm6 && bytes.count >= 8
+        guard let autoAmbient = hasAuto ? boolean(bytes[7]) : false else { return nil }
+        return AmbientSettings(level: Int(bytes[6]), focusOnVoice: focusOnVoice, autoAmbient: autoAmbient)
+    }
+
+    private static func boolean(_ byte: UInt8) -> Bool? {
+        switch byte {
+        case 0x00: return false
+        case 0x01: return true
+        default: return nil
+        }
+    }
+
+    private static func requireBoolean(_ byte: UInt8, rawCmd: UInt8) throws -> Bool {
+        guard let value = boolean(byte) else {
+            throw ProtocolError.malformedPayload(command: rawCmd, detail: String(format: "Invalid boolean 0x%02X", byte))
+        }
+        return value
     }
 
     private static func decodeEqualizer(_ bytes: [UInt8], rawCmd: UInt8) throws -> IncomingEvent {
@@ -126,12 +160,8 @@ public enum MDRPayloadDecoder {
             throw ProtocolError.malformedPayload(command: rawCmd, detail: "EQ payload too short")
         }
         let preset = EQPreset(wireByte: bytes[2])
-        let available = min(Int(bytes[3]), bytes.count - 4)
-        let rawBands = available > 0 ? Array(bytes[4..<(4 + available)]) : []
-        let bands =
-            rawBands.isEmpty
-            ? Array(repeating: 0, count: EqualizerState.bandCount)
-            : EqualizerState.fromWireBands(rawBands)
+        let end = 4 + Int(bytes[3])
+        let bands = bytes.count >= end ? EqualizerState.fromWireBands(Array(bytes[4..<end])) : nil
         return .equalizer(EqualizerState(preset: preset, bands: bands))
     }
 
@@ -140,7 +170,7 @@ public enum MDRPayloadDecoder {
             throw ProtocolError.malformedPayload(command: rawCmd, detail: "Audio payload too short")
         }
         if bytes[1] == MDRInquiredType.audioUpscalingDSEE {
-            return .dseeExtreme(bytes[2] != 0x00)
+            return .dseeExtreme(try requireBoolean(bytes[2], rawCmd: rawCmd))
         }
         return .unhandled(command: rawCmd, payload: payload)
     }
@@ -149,12 +179,11 @@ public enum MDRPayloadDecoder {
         guard bytes.count >= 3 else {
             throw ProtocolError.malformedPayload(command: rawCmd, detail: "System payload too short")
         }
-        let enabled = bytes[2] != 0x00
         switch bytes[1] {
         case MDRInquiredType.systemSpeakToChat:
-            return .speakToChat(enabled)
+            return .speakToChat(try !requireBoolean(bytes[2], rawCmd: rawCmd))
         case MDRInquiredType.systemPauseWhenRemoved:
-            return .pauseWhenRemoved(enabled)
+            return .pauseWhenRemoved(try !requireBoolean(bytes[2], rawCmd: rawCmd))
         default:
             return .unhandled(command: rawCmd, payload: payload)
         }
@@ -175,27 +204,27 @@ public enum MDRPayloadDecoder {
 
         switch bytes[1] {
         case MDRInquiredType.table2Multipoint:
-            return .multipoint(bytes[2] != 0x00)
+            return .multipoint(try requireBoolean(bytes[2], rawCmd: rawCmd))
         case MDRInquiredType.table2ConnectedDevices:
-            return .connectedDevices(parseConnectedDeviceNames(bytes))
+            return .connectedDevices(try parseConnectedDeviceNames(bytes, rawCmd: rawCmd))
         default:
             return .unhandled(command: rawCmd, payload: payload)
         }
     }
 
     /// Parses `[0x37/0x39, 0x00, count, (17B MAC, 1B status, 1B nameLen, nameBytes)...]`
-    private static func parseConnectedDeviceNames(_ bytes: [UInt8]) -> [String] {
-        guard bytes.count >= 3 else { return [] }
+    private static func parseConnectedDeviceNames(_ bytes: [UInt8], rawCmd: UInt8) throws -> [String] {
+        let truncated = ProtocolError.malformedPayload(command: rawCmd, detail: "Connected devices list truncated")
         let count = Int(bytes[2])
         var names: [String] = []
         var offset = 3
         for _ in 0..<count {
             // 17-byte ASCII MAC address ("XX:XX:XX:XX:XX:XX") + 1-byte connection flag + 1-byte name length
-            guard offset + 19 <= bytes.count else { break }
+            guard offset + 19 <= bytes.count else { throw truncated }
             let nameLen = Int(bytes[offset + 18])
             let nameStart = offset + 19
             let nameEnd = nameStart + nameLen
-            guard nameEnd <= bytes.count else { break }
+            guard nameEnd <= bytes.count else { throw truncated }
             if let name = String(bytes: bytes[nameStart..<nameEnd], encoding: .utf8), !name.isEmpty {
                 names.append(name)
             }

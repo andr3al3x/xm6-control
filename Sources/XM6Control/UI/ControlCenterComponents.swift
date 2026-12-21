@@ -91,6 +91,7 @@ struct NoiseControlTile: View {
         }
         .buttonStyle(.plain)
         .onHover { hover.isHovered = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -99,7 +100,10 @@ struct ControlToggleRow: View {
     let icon: String
     let title: String
     let subtitle: String
-    @Binding var isOn: Bool
+    let value: Bool?
+    let onChange: (Bool) -> Void
+
+    private var isOn: Bool { ReportedToggle(value) == .on }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -124,10 +128,17 @@ struct ControlToggleRow: View {
 
             Spacer(minLength: 8)
 
-            Toggle("", isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
+            if ReportedToggle(value) == .unknown {
+                Text("Not reported")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("\(title): not reported")
+            } else {
+                Toggle(title, isOn: Binding(get: { isOn }, set: { onChange($0) }))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
         }
     }
 }
@@ -144,6 +155,11 @@ struct BatteryPill: View {
             Text("\(battery.level)%")
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                 .monospacedDigit()
+            if battery.isCharging == nil {
+                Image(systemName: "questionmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -155,17 +171,24 @@ struct BatteryPill: View {
             Capsule()
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
+        .help(battery.isCharging == nil ? "Charging state unknown" : "")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Battery")
+        .accessibilityValue(
+            ["\(battery.level)%", battery.chargingDescription].compactMap { $0 }.joined(separator: ", "))
     }
 
     private var tintColor: Color {
-        if battery.isCharging { return .green }
-        if battery.level <= 10 { return .red }
-        if battery.level <= 20 { return .orange }
-        return .green
+        if battery.isCharging == true { return .green }
+        switch BatteryLevelBand(level: battery.level) {
+        case .normal: return .green
+        case .low: return .orange
+        case .critical: return .red
+        }
     }
 
     private var iconName: String {
-        if battery.isCharging { return "battery.100.bolt" }
+        if battery.isCharging == true { return "battery.100.bolt" }
         switch battery.level {
         case 85...100: return "battery.100"
         case 60..<85: return "battery.75"
@@ -228,6 +251,7 @@ private struct PopoverTabItem: View {
         }
         .buttonStyle(.plain)
         .onHover { hover.isHovered = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -237,13 +261,28 @@ private final class SliderDragState: ObservableObject {
 }
 
 struct VerticalGainSlider: View {
-    let value: Int
+    let label: String
+    /// `nil` draws the empty track: no thumb and no fill.
+    let value: Int?
     let range: ClosedRange<Int>
     let onChange: (Int) -> Void
 
     @StateObject private var dragState = SliderDragState()
 
-    private var activeValue: Int { dragState.dragValue ?? value }
+    private var activeValue: Int { dragState.dragValue ?? value ?? 0 }
+
+    private var spokenValue: String {
+        guard value != nil else { return "Not reported" }
+        return activeValue > 0 ? "+\(activeValue) dB" : "\(activeValue) dB"
+    }
+
+    private func step(by delta: Int) {
+        guard let value else { return }
+        let next = min(max(value + delta, range.lowerBound), range.upperBound)
+        if next != value {
+            onChange(next)
+        }
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -266,22 +305,24 @@ struct VerticalGainSlider: View {
                     .fill(Color.primary.opacity(0.14))
                     .frame(width: 4, height: height)
 
-                // Active gain fill from 0 dB to current value
-                Capsule()
-                    .fill(Color.accentColor)
-                    .frame(width: 4, height: max(abs(thumbY - zeroY), 2))
-                    .position(x: geo.size.width / 2, y: (thumbY + zeroY) / 2)
+                if value != nil {
+                    // Active gain fill from 0 dB to current value
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(width: 4, height: max(abs(thumbY - zeroY), 2))
+                        .position(x: geo.size.width / 2, y: (thumbY + zeroY) / 2)
 
-                // Thumb
-                Circle()
-                    .fill(Color.white)
-                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.accentColor, lineWidth: dragState.dragValue != nil ? 2 : 1.25)
-                    )
-                    .frame(width: 12, height: 12)
-                    .position(x: geo.size.width / 2, y: thumbY)
+                    // Thumb
+                    Circle()
+                        .fill(Color.white)
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.accentColor, lineWidth: dragState.dragValue != nil ? 2 : 1.25)
+                        )
+                        .frame(width: 12, height: 12)
+                        .position(x: geo.size.width / 2, y: thumbY)
+                }
             }
             .contentShape(Rectangle())
             .gesture(
@@ -302,6 +343,21 @@ struct VerticalGainSlider: View {
                         }
                     }
             )
+        }
+        .focusable(value != nil)
+        .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+            step(by: press.key == .upArrow ? 1 : -1)
+            return .handled
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(spokenValue)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: step(by: 1)
+            case .decrement: step(by: -1)
+            @unknown default: break
+            }
         }
     }
 }

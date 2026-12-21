@@ -26,12 +26,13 @@ public enum ControlTab: String, CaseIterable, Identifiable, Sendable {
 @MainActor
 public final class HeadsetViewModel: ObservableObject {
     @Published public var selectedTab: ControlTab = .sound
-    @Published public var showPowerOffConfirm: Bool = false
     @Published public private(set) var launchAtLogin: Bool = false
     @Published public private(set) var launchAtLoginError: String?
+    @Published public private(set) var launchAtLoginRequiresApproval: Bool = false
 
     public let connection: HeadsetConnection
     private let launchAtLoginManager: LaunchAtLoginManaging
+    private let ambientDebounceNanoseconds: UInt64
     private var ambientDebounceTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
 
@@ -47,11 +48,13 @@ public final class HeadsetViewModel: ObservableObject {
 
     public init(
         connection: HeadsetConnection? = nil,
-        launchAtLoginManager: LaunchAtLoginManaging = SystemLaunchAtLoginManager()
+        launchAtLoginManager: LaunchAtLoginManaging = SystemLaunchAtLoginManager(),
+        ambientDebounceNanoseconds: UInt64 = 120_000_000
     ) {
         self.connection = connection ?? HeadsetConnection()
         self.launchAtLoginManager = launchAtLoginManager
-        self.launchAtLogin = launchAtLoginManager.isEnabled
+        self.ambientDebounceNanoseconds = ambientDebounceNanoseconds
+        refreshLaunchAtLoginStatus()
 
         self.connection.objectWillChange
             .sink { [weak self] _ in
@@ -62,7 +65,6 @@ public final class HeadsetViewModel: ObservableObject {
         self.connection.$connectionState
             .sink { [weak self] state in
                 if !state.isConnected {
-                    self?.showPowerOffConfirm = false
                     self?.ambientDebounceTask?.cancel()
                 }
             }
@@ -100,44 +102,20 @@ public final class HeadsetViewModel: ObservableObject {
         launchAtLoginError = nil
         do {
             try launchAtLoginManager.setEnabled(enabled)
-            launchAtLogin = launchAtLoginManager.isEnabled
         } catch {
-            launchAtLogin = launchAtLoginManager.isEnabled
             launchAtLoginError = error.localizedDescription
         }
+        refreshLaunchAtLoginStatus()
     }
 
-    // MARK: - Menu Bar Display Helpers
-
-    public var menuBarIconName: String {
-        guard connectionState.isConnected else {
-            return "headphones"
-        }
-        switch headsetState.noiseControl {
-        case .noiseCanceling:
-            return "waveform.slash"
-        case .ambientSound:
-            return "ear.and.waveform"
-        case .off, .none:
-            return "headphones"
-        }
+    /// The user can approve or remove the login item in System Settings while the app runs.
+    public func refreshLaunchAtLoginStatus() {
+        launchAtLogin = launchAtLoginManager.isEnabled
+        launchAtLoginRequiresApproval = launchAtLoginManager.requiresApproval
     }
 
-    public var menuBarAccessibilityLabel: String {
-        guard connectionState.isConnected else {
-            return "XM6Control — Disconnected"
-        }
-        let mode: String
-        switch headsetState.noiseControl {
-        case .noiseCanceling: mode = "Noise Canceling"
-        case .ambientSound: mode = "Ambient Sound"
-        case .off: mode = "Noise Control Off"
-        case .none: mode = "Syncing"
-        }
-        if let battery = headsetState.battery {
-            return "WH-1000XM6 — \(mode), \(battery.level)%"
-        }
-        return "WH-1000XM6 — \(mode)"
+    public func openLoginItemsSettings() {
+        launchAtLoginManager.openLoginItemsSettings()
     }
 }
 
@@ -150,10 +128,11 @@ extension HeadsetViewModel {
         case .noiseCanceling:
             mode = .noiseCanceling
         case .ambientSound:
+            let ambient = headsetState.ambientSettings ?? .fallback
             mode = .ambientSound(
-                level: headsetState.lastAmbientLevel,
-                focusOnVoice: headsetState.lastFocusOnVoice,
-                autoAmbient: headsetState.lastAutoAmbient
+                level: ambient.level,
+                focusOnVoice: ambient.focusOnVoice,
+                autoAmbient: ambient.autoAmbient
             )
         case .off:
             mode = .off
@@ -163,6 +142,7 @@ extension HeadsetViewModel {
 
     public func setNoiseControl(_ mode: NoiseControlMode) {
         guard connectionState.isConnected else { return }
+        ambientDebounceTask?.cancel()
         connection.sendCommands([.setNoiseControl(mode, format: connection.detectedNcAsmFormat)])
     }
 
@@ -175,8 +155,9 @@ extension HeadsetViewModel {
             focus = currentFocus
             autoAmbient = currentAuto
         } else {
-            focus = headsetState.lastFocusOnVoice
-            autoAmbient = headsetState.lastAutoAmbient
+            let ambient = headsetState.ambientSettings ?? .fallback
+            focus = ambient.focusOnVoice
+            autoAmbient = ambient.autoAmbient
         }
         let mode: NoiseControlMode = .ambientSound(level: clamped, focusOnVoice: focus, autoAmbient: autoAmbient)
 
@@ -184,8 +165,9 @@ extension HeadsetViewModel {
         if immediate {
             connection.sendCommands([.setNoiseControl(mode, format: connection.detectedNcAsmFormat)])
         } else {
+            let delay = ambientDebounceNanoseconds
             ambientDebounceTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 120_000_000)
+                try? await Task.sleep(nanoseconds: delay)
                 guard !Task.isCancelled, let self, self.connectionState.isConnected else { return }
                 self.connection.sendCommands([.setNoiseControl(mode, format: self.connection.detectedNcAsmFormat)])
             }
@@ -199,8 +181,9 @@ extension HeadsetViewModel {
             level = currentLevel
             autoAmbient = currentAuto
         } else {
-            level = headsetState.lastAmbientLevel
-            autoAmbient = headsetState.lastAutoAmbient
+            let ambient = headsetState.ambientSettings ?? .fallback
+            level = ambient.level
+            autoAmbient = ambient.autoAmbient
         }
         setNoiseControl(.ambientSound(level: level, focusOnVoice: enabled, autoAmbient: autoAmbient))
     }
@@ -212,31 +195,27 @@ extension HeadsetViewModel {
             level = currentLevel
             focus = currentFocus
         } else {
-            level = headsetState.lastAmbientLevel
-            focus = headsetState.lastFocusOnVoice
+            let ambient = headsetState.ambientSettings ?? .fallback
+            level = ambient.level
+            focus = ambient.focusOnVoice
         }
         setNoiseControl(.ambientSound(level: level, focusOnVoice: focus, autoAmbient: enabled))
     }
 
     public func setEqualizerPreset(_ preset: EQPreset) {
         guard connectionState.isConnected else { return }
-        let currentBands = headsetState.equalizer?.bands ?? Array(repeating: 0, count: EqualizerState.bandCount)
-        if preset.isCustom {
-            connection.sendCommands([.setEqualizerCustom(preset: preset, bands: currentBands)])
-        } else {
-            connection.sendCommands([.setEqualizerPreset(preset)])
-        }
+        connection.sendCommands([.setEqualizerPreset(preset)])
     }
 
     public func setEqualizerBand(index: Int, gain: Int) {
         guard connectionState.isConnected,
             index >= 0,
-            index < EqualizerState.bandCount
+            index < EqualizerState.bandCount,
+            let equalizer = headsetState.equalizer,
+            var bands = equalizer.bands
         else { return }
-        var bands = headsetState.equalizer?.bands ?? Array(repeating: 0, count: EqualizerState.bandCount)
         bands[index] = EqualizerState.clampedGain(gain)
-        let currentPreset = headsetState.equalizer?.preset ?? .custom1
-        let targetPreset: EQPreset = currentPreset.isCustom ? currentPreset : .manual
+        let targetPreset: EQPreset = equalizer.preset.isCustom ? equalizer.preset : .manual
         connection.sendCommands([.setEqualizerCustom(preset: targetPreset, bands: bands)])
     }
 
@@ -278,10 +257,5 @@ extension HeadsetViewModel {
     public func setAutoPowerOff(_ mode: AutoPowerOffMode) {
         guard connectionState.isConnected else { return }
         connection.sendCommands([.setAutoPowerOff(mode)])
-    }
-
-    public func powerOffHeadset() {
-        guard connectionState.isConnected else { return }
-        connection.sendCommands([.powerOff])
     }
 }

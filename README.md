@@ -9,16 +9,18 @@ A native macOS menu bar app (Swift / AppKit / SwiftUI / `IOBluetooth`) to monito
 - **Live Telemetry**: Model name, firmware version, active Bluetooth audio codec (`AAC`, `SBC`, `LDAC`, `LC3`, etc.), and battery percentage with charging status.
 - **Noise Control**: Switch between **ANC**, **Ambient Sound** (level 1–20 + **Focus on Voice** + **Auto Ambient Sound**), and **Off**.
 - **10-Band Equalizer & Curated XM6 Profiles**: Adjust all 10 WH-1000XM6 bands (`31 Hz`–`16 kHz`, `-6` to `+6 dB`) or apply 1-click community & review-inspired EQ profiles (`Clean & Balanced`, `Harman Neutral`, `Hyper V-Shape`, `Clear Vocals`, `Punchy Bass`, `Flat`).
-- **Audio & System Controls**: Toggle **DSEE Extreme**, **Speak-to-Chat**, **Multipoint**, **Wearing Detection**, **Auto Power Off**, **Power Off Headset**, and **Launch at Login** (off by default, via macOS `SMAppService`).
+- **Audio & System Controls**: Toggle **DSEE Extreme**, **Speak-to-Chat**, **Multipoint**, **Wearing Detection**, **Auto Power Off**, and **Launch at Login** (off by default, via macOS `SMAppService`).
 - **Built-in Protocol Inspector**: Inspect or copy raw TX/RX Sony MDR V2 frames in the **Device** tab.
 
 ## Architecture
 
 See [AGENTS.md](AGENTS.md) for the full module map, dependency invariants, and protocol wire contracts.
 
-- `Sources/XM6Protocol`: Pure Swift library (zero `IOBluetooth`, `AppKit`, `SwiftUI`, or `ServiceManagement` imports) containing domain models, MDR V2 framing/escaping, command codecs, and the Stop-and-Wait ARQ session state machine.
-- `Sources/XM6Control`: macOS app target with `@MainActor`-isolated `IOBluetoothRFCOMMTransport`, `StatusBarController` (`NSStatusItem` + `NSPopover` + `NSMenu`), `HeadsetViewModel`, `LaunchAtLoginService`, and modular Control Center SwiftUI views.
-- `Tests/XM6ProtocolTests`: Swift Testing unit test suite covering framing, stream parsing, codecs, curated EQ profiles, and ARQ state transitions.
+- `Sources/XM6Protocol`: Pure Swift library (imports only `Foundation`) with domain models, MDR V2 framing/escaping, command codecs, and the Stop-and-Wait ARQ session state machine.
+- `Sources/XM6AppCore`: App logic library: the `BluetoothTransport` boundary and its `IOBluetooth` implementation, `HeadsetConnection` with reconnection, `HeadsetViewModel`, `LaunchAtLoginService`, curated EQ profiles and the read-only protocol probe.
+- `Sources/XM6Control`: Thin menu bar executable: `StatusBarController` (`NSStatusItem` + `NSPopover` + `NSMenu`), the Control Center SwiftUI views and the `--probe` command line.
+- `Tests/XM6ProtocolTests`: Framing, stream parsing, codecs and ARQ state transitions (Swift Testing).
+- `Tests/XM6AppCoreTests`: Connection, reconnection, view model, curated EQ and probe behaviour against a fake Bluetooth transport.
 
 ## Build, Verify & Run
 
@@ -31,6 +33,12 @@ make verify
 
 # Auto-format Swift sources
 make format
+
+# Run the unit tests
+make test
+
+# Query the paired headset with read-only GETs and print each request and reply in hex
+make probe
 
 # Build, package, and launch XM6Control.app
 make run

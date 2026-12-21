@@ -2,7 +2,7 @@ import Foundation
 import XM6Protocol
 
 /// Curated 10-band EQ profiles tailored for the Sony WH-1000XM6 sound signature.
-/// Applied to the headset via `Custom 1` (`0xA0`) with all 10 bands.
+/// Applied with all 10 bands to the selected user slot, or to `Custom 1` while a built-in preset is selected.
 public struct CuratedEQProfile: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -17,7 +17,7 @@ public struct CuratedEQProfile: Identifiable, Equatable, Sendable {
         self.source = source
         self.subtitle = subtitle
         self.iconName = iconName
-        self.bands = EqualizerState(preset: .custom1, bands: bands).bands
+        self.bands = EqualizerState.normalizedBands(bands)
     }
 
     /// Order of bands: 31, 63, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz (-6...+6 dB)

@@ -2,14 +2,21 @@ import Foundation
 
 /// Side effects produced by the pure `MDRSession` state machine.
 public enum SessionEffect: Equatable, Sendable {
-    case sendWireData(Data, description: String)
+    case sendWireData(Data, kind: OutgoingFrameKind, description: String)
     case startAckTimer
     case cancelAckTimer
     case handshakeCompleted
+    /// Consecutive commands went unacknowledged with nothing valid received in between.
+    case linkUnresponsive
     case stateChanged
     case receivedEvent(IncomingEvent)
     case protocolError(ProtocolError)
     case log(direction: LogDirection, hex: String, summary: String)
+}
+
+public enum OutgoingFrameKind: Equatable, Sendable {
+    case ack
+    case command
 }
 
 public enum LogDirection: String, Equatable, Sendable {
@@ -23,11 +30,25 @@ public enum LogDirection: String, Equatable, Sendable {
 /// emits explicit timer start/cancel effects, deduplicates retransmitted RX frames,
 /// and coalesces queued continuous commands. Zero I/O or clocks.
 public struct MDRSession: Sendable {
-    private struct InFlightCommand: Equatable, Sendable {
+    private struct PendingCommand: Equatable, Sendable {
         let command: OutgoingCommand
+        /// Ambient settings of an unsent Ambient SET that this ANC or Off SET replaced.
+        var ambient: AmbientSettings?
+
+        func apply(to state: inout HeadsetState) {
+            state.apply(command)
+            if let ambient {
+                state.ambientSettings = ambient
+            }
+        }
+    }
+
+    private struct InFlightCommand: Equatable, Sendable {
+        let pending: PendingCommand
         let frame: MDRFrame
         let wireData: Data
         var retriesRemaining: Int
+        var isSuperseded = false
     }
 
     public private(set) var confirmedState: HeadsetState
@@ -37,9 +58,13 @@ public struct MDRSession: Sendable {
     private var txSequence: UInt8 = 0
     private var lastReceivedSequence: UInt8?
     private var inFlight: InFlightCommand?
-    private var pendingQueue: [OutgoingCommand] = []
+    private var pendingQueue: [PendingCommand] = []
+    /// Kept until the headset's NTFY echoing it arrives, which may be after the next SET has been sent.
+    private var lastAcknowledgedSet: PendingCommand?
     private var parser = MDRFrameParser()
     private let maxRetries: Int
+    private var consecutiveTimeouts = 0
+    private static let unresponsiveTimeoutCount = 2
 
     public init(initialState: HeadsetState = HeadsetState(), maxRetries: Int = 2) {
         self.confirmedState = initialState
@@ -52,10 +77,10 @@ public struct MDRSession: Sendable {
     public var state: HeadsetState {
         var effective = confirmedState
         if let current = inFlight {
-            Self.applyOptimistic(current.command, to: &effective)
+            current.pending.apply(to: &effective)
         }
         for queued in pendingQueue {
-            Self.applyOptimistic(queued, to: &effective)
+            queued.apply(to: &effective)
         }
         return effective
     }
@@ -89,6 +114,8 @@ public struct MDRSession: Sendable {
         txSequence = 0
         lastReceivedSequence = nil
         inFlight = nil
+        lastAcknowledgedSet = nil
+        consecutiveTimeouts = 0
         pendingQueue.removeAll()
 
         var effects: [SessionEffect] = []
@@ -106,13 +133,7 @@ public struct MDRSession: Sendable {
     public mutating func enqueue(_ commands: [OutgoingCommand]) -> [SessionEffect] {
         let previousState = state
         for command in commands {
-            if let key = command.coalesceKey,
-                let existingIndex = pendingQueue.firstIndex(where: { $0.coalesceKey == key })
-            {
-                pendingQueue[existingIndex] = command
-            } else {
-                pendingQueue.append(command)
-            }
+            append(command)
         }
         var effects = flushNextIfIdle()
         if state != previousState {
@@ -154,7 +175,8 @@ public struct MDRSession: Sendable {
             .log(
                 direction: .info,
                 hex: "",
-                summary: String(format: "Send failed for 0x%02X; rolling back pending state", failed.command.commandByte)
+                summary: String(
+                    format: "Send failed for 0x%02X; rolling back pending state", failed.pending.command.commandByte)
             ),
         ]
         effects.append(contentsOf: flushNextIfIdle())
@@ -173,19 +195,20 @@ public struct MDRSession: Sendable {
             inFlight = current
             let summary = String(
                 format: "Retry cmd 0x%02X (seq=%d, left=%d)",
-                current.command.commandByte,
+                current.pending.command.commandByte,
                 current.frame.sequenceNumber,
                 current.retriesRemaining
             )
             return [
                 .log(direction: .tx, hex: current.wireData.hexString, summary: summary),
-                .sendWireData(current.wireData, description: summary),
+                .sendWireData(current.wireData, kind: .command, description: summary),
                 .startAckTimer,
             ]
         } else {
             let previousState = state
-            let timedOutCmd = current.command.commandByte
+            let timedOutCmd = current.pending.command.commandByte
             inFlight = nil
+            consecutiveTimeouts += 1
             // Advance sequence bit anyway so subsequent commands aren't stuck if ACK was lost.
             txSequence = (txSequence ^ 0x01) & 0x01
             var effects: [SessionEffect] = [
@@ -197,9 +220,15 @@ public struct MDRSession: Sendable {
                     summary: String(format: "ACK timeout for 0x%02X; rolling back & advancing queue", timedOutCmd)
                 ),
             ]
+            queueReadBack(for: current.pending.command)
             effects.append(contentsOf: flushNextIfIdle())
             if state != previousState {
                 effects.append(.stateChanged)
+            }
+            // Last, so the caller may tear the session down without stale effects following.
+            if consecutiveTimeouts == Self.unresponsiveTimeoutCount {
+                consecutiveTimeouts = 0
+                effects.append(.linkUnresponsive)
             }
             return effects
         }
@@ -208,6 +237,7 @@ public struct MDRSession: Sendable {
     // MARK: - Internal State Machine
 
     private mutating func handleFrame(_ frame: MDRFrame) -> [SessionEffect] {
+        consecutiveTimeouts = 0
         if frame.dataType == .ack {
             return handleAckFrame(frame)
         }
@@ -217,7 +247,7 @@ public struct MDRSession: Sendable {
         // Always ACK non-ACK frames (including duplicates so the headset stops retransmitting).
         let ackFrame = MDRFrame.ack(forReceivedSequence: frame.sequenceNumber)
         let ackWire = ackFrame.encode()
-        effects.append(.sendWireData(ackWire, description: "ACK (nextSeq=\(ackFrame.sequenceNumber))"))
+        effects.append(.sendWireData(ackWire, kind: .ack, description: "ACK (nextSeq=\(ackFrame.sequenceNumber))"))
         effects.append(.log(direction: .tx, hex: ackWire.hexString, summary: "ACK (nextSeq=\(ackFrame.sequenceNumber))"))
 
         if lastReceivedSequence == frame.sequenceNumber {
@@ -246,7 +276,13 @@ public struct MDRSession: Sendable {
                 frame.dataType == .dataMdrNo2
                 ? try MDRPayloadDecoder.decodeTable2(frame.payload)
                 : try MDRPayloadDecoder.decode(frame.payload)
+            let isEcho = frame.isNotification && isEchoOfLastAcknowledgedSet(event)
             applyConfirmed(event)
+            if isEcho {
+                lastAcknowledgedSet = nil
+            } else if frame.isNotification, let query = event.readBack, query == inFlight?.pending.command.readBack {
+                inFlight?.isSuperseded = true
+            }
             effects.append(.log(direction: .rx, hex: frame.payload.hexString, summary: "\(event)"))
             effects.append(.receivedEvent(event))
             if !hasCompletedHandshake {
@@ -280,11 +316,17 @@ public struct MDRSession: Sendable {
         }
 
         let previousState = state
-        // Promote optimistic mutation to confirmed upon ACK (a subsequent NTFY will refine if needed).
-        Self.applyOptimistic(current.command, to: &confirmedState)
+        // A NTFY received while the SET was in flight is newer than the value we sent.
+        if !current.isSuperseded {
+            current.pending.apply(to: &confirmedState)
+        }
+        if current.pending.command.readBack != nil {
+            lastAcknowledgedSet = current.pending
+        }
         txSequence = expectedNextSeq
         inFlight = nil
         effects.append(.cancelAckTimer)
+        queueReadBack(for: current.pending.command)
         effects.append(contentsOf: flushNextIfIdle())
         if state != previousState {
             effects.append(.stateChanged)
@@ -292,15 +334,52 @@ public struct MDRSession: Sendable {
         return effects
     }
 
+    /// True when the event reports the setting of the last acknowledged SET and changes nothing beyond it.
+    private func isEchoOfLastAcknowledgedSet(_ event: IncomingEvent) -> Bool {
+        guard let acknowledged = lastAcknowledgedSet, event.readBack == acknowledged.command.readBack else {
+            return false
+        }
+        var reported = confirmedState
+        reported.apply(event)
+        var expected = reported
+        acknowledged.apply(to: &expected)
+        return expected == reported
+    }
+
+    /// Coalesced commands move to the back so dependent writes keep the order they were last issued in.
+    private mutating func append(_ command: OutgoingCommand) {
+        var pending = PendingCommand(command: command)
+        if let key = command.coalesceKey {
+            if case .setNoiseControl(let mode, _) = command, mode.ambientSettings == nil,
+                let replaced = pendingQueue.first(where: { $0.command.coalesceKey == key })
+            {
+                pending.ambient = replaced.command.ambientSettings ?? replaced.ambient
+            }
+            pendingQueue.removeAll { $0.command.coalesceKey == key }
+        } else if pendingQueue.contains(pending) {
+            return
+        }
+        pendingQueue.append(pending)
+    }
+
+    /// Skipped while a newer SET of the same setting is queued, so a slider drag reads back once.
+    private mutating func queueReadBack(for command: OutgoingCommand) {
+        guard let query = command.readBack, !pendingQueue.contains(where: { $0.command.readBack == query }) else {
+            return
+        }
+        append(query)
+    }
+
     private mutating func flushNextIfIdle() -> [SessionEffect] {
         guard inFlight == nil, !pendingQueue.isEmpty else { return [] }
-        let nextCommand = pendingQueue.removeFirst()
-        let payload = nextCommand.encodePayload()
+        let next = pendingQueue.removeFirst()
+        let nextCommand = next.command
+        let payload = nextCommand.encodePayload(ambient: next.ambient ?? confirmedState.ambientSettings)
         let frame = MDRFrame(dataType: nextCommand.dataType, sequenceNumber: txSequence, payload: payload)
         let wire = frame.encode()
 
         inFlight = InFlightCommand(
-            command: nextCommand,
+            pending: next,
             frame: frame,
             wireData: wire,
             retriesRemaining: maxRetries
@@ -309,78 +388,16 @@ public struct MDRSession: Sendable {
         let summary = String(format: "CMD 0x%02X (seq=%d, %dB)", nextCommand.commandByte, txSequence, payload.count)
         return [
             .log(direction: .tx, hex: wire.hexString, summary: summary),
-            .sendWireData(wire, description: summary),
+            .sendWireData(wire, kind: .command, description: summary),
             .startAckTimer,
         ]
     }
 
     private mutating func applyConfirmed(_ event: IncomingEvent) {
-        switch event {
-        case .protocolInfo, .supportFunctions, .unhandled:
-            break
-        case .deviceModelName(let name):
-            if !name.isEmpty { confirmedState.deviceName = name }
-        case .firmwareVersion(let version):
-            if !version.isEmpty { confirmedState.firmwareVersion = version }
-        case .audioCodec(let codec):
-            confirmedState.audioCodec = codec
-        case .battery(let battery):
-            confirmedState.battery = battery
-        case .noiseControl(let mode, let format):
+        if case .noiseControl(_, let format, _) = event {
             detectedNcAsmFormat = format
-            confirmedState.noiseControl = mode
-            if case .ambientSound(let level, let focus, let autoAmbient) = mode {
-                confirmedState.lastAmbientLevel = level
-                confirmedState.lastFocusOnVoice = focus
-                confirmedState.lastAutoAmbient = autoAmbient
-            }
-        case .equalizer(let eq):
-            confirmedState.equalizer = eq
-        case .dseeExtreme(let enabled):
-            confirmedState.smartFeatures.dseeExtremeEnabled = enabled
-        case .speakToChat(let enabled):
-            confirmedState.smartFeatures.speakToChatEnabled = enabled
-        case .multipoint(let enabled):
-            confirmedState.smartFeatures.multipointEnabled = enabled
-        case .connectedDevices(let devices):
-            confirmedState.smartFeatures.connectedDevices = devices
-        case .pauseWhenRemoved(let enabled):
-            confirmedState.smartFeatures.pauseWhenTakenOff = enabled
-        case .autoPowerOff(let mode):
-            confirmedState.smartFeatures.autoPowerOff = mode
         }
-    }
-
-    private static func applyOptimistic(_ command: OutgoingCommand, to target: inout HeadsetState) {
-        switch command {
-        case .setNoiseControl(let mode, _):
-            target.noiseControl = mode
-            if case .ambientSound(let level, let focus, let autoAmbient) = mode {
-                target.lastAmbientLevel = level
-                target.lastFocusOnVoice = focus
-                target.lastAutoAmbient = autoAmbient
-            }
-        case .setEqualizerPreset(let preset):
-            var eq = target.equalizer ?? EqualizerState()
-            eq.preset = preset
-            target.equalizer = eq
-        case .setEqualizerCustom(let preset, let bands):
-            target.equalizer = EqualizerState(preset: preset, bands: bands)
-        case .setDSEE(let enabled):
-            target.smartFeatures.dseeExtremeEnabled = enabled
-        case .setSpeakToChat(let enabled):
-            target.smartFeatures.speakToChatEnabled = enabled
-        case .setMultipoint(let enabled):
-            target.smartFeatures.multipointEnabled = enabled
-        case .setPauseWhenRemoved(let enabled):
-            target.smartFeatures.pauseWhenTakenOff = enabled
-        case .setAutoPowerOff(let mode):
-            target.smartFeatures.autoPowerOff = mode
-        case .getProtocolInfo, .getDeviceModelName, .getFirmwareVersion, .getSupportFunctions,
-            .getAudioCodec, .getBattery, .getNoiseControl, .getEqualizer, .getDSEE,
-            .getSpeakToChat, .getMultipoint, .getConnectedDevices, .getPauseWhenRemoved, .getAutoPowerOff, .powerOff:
-            break
-        }
+        confirmedState.apply(event)
     }
 }
 

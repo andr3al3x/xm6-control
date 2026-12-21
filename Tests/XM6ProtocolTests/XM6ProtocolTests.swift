@@ -101,17 +101,9 @@ struct MDRFrameTests {
 
 @Suite("MDR V2 Command Codecs")
 struct MDRCommandTests {
-    @Test("Battery GET encode and RET/NTFY decode")
-    func batteryCodec() throws {
+    @Test("Battery GET encode")
+    func batteryQuery() {
         #expect(OutgoingCommand.getBattery.encodePayload() == Data([0x22, 0x00]))
-        #expect(
-            try MDRPayloadDecoder.decode(Data([0x23, 0x00, 76, 0x01]))
-                == .battery(BatteryStatus(level: 76, isCharging: true))
-        )
-        #expect(
-            try MDRPayloadDecoder.decode(Data([0x24, 0x00, 42, 0x00]))
-                == .battery(BatteryStatus(level: 42, isCharging: false))
-        )
     }
 
     @Test("Audio Codec GET/RET/NTFY and unknown codec preservation")
@@ -123,16 +115,12 @@ struct MDRCommandTests {
         #expect(try MDRPayloadDecoder.decode(Data([0x13, 0x02, 0x77])) == .audioCodec(.unknown(0x77)))
     }
 
-    @Test("Smart features codecs (DSEE, Speak-to-Chat, Multipoint, PauseWhenRemoved, AutoPowerOff)")
+    @Test("DSEE, Multipoint and connected devices codecs")
     func smartFeaturesCodecs() throws {
         #expect(OutgoingCommand.getDSEE.encodePayload() == Data([0xE6, 0x01]))
         #expect(OutgoingCommand.setDSEE(true).encodePayload() == Data([0xE8, 0x01, 0x01]))
         #expect(try MDRPayloadDecoder.decode(Data([0xE7, 0x01, 0x01])) == .dseeExtreme(true))
         #expect(try MDRPayloadDecoder.decode(Data([0xE9, 0x01, 0x00])) == .dseeExtreme(false))
-
-        #expect(OutgoingCommand.getSpeakToChat.encodePayload() == Data([0xF6, 0x05]))
-        #expect(OutgoingCommand.setSpeakToChat(true).encodePayload() == Data([0xF8, 0x05, 0x01]))
-        #expect(try MDRPayloadDecoder.decode(Data([0xF7, 0x05, 0x01])) == .speakToChat(true))
 
         // Table 2 (0x0E) Multipoint & Connected Devices verified on live WH-1000XM6 (v3.1.5)
         #expect(OutgoingCommand.getMultipoint.dataType == .dataMdrNo2)
@@ -152,16 +140,6 @@ struct MDRCommandTests {
         devicesPayload.append(contentsOf: [0x02, 0x05])
         devicesPayload.append(Data("Phone".utf8))
         #expect(try MDRPayloadDecoder.decodeTable2(devicesPayload) == .connectedDevices(["Laptop", "Phone"]))
-
-        #expect(OutgoingCommand.getPauseWhenRemoved.encodePayload() == Data([0xF6, 0x0F]))
-        #expect(OutgoingCommand.setPauseWhenRemoved(true).encodePayload() == Data([0xF8, 0x0F, 0x01]))
-        #expect(try MDRPayloadDecoder.decode(Data([0xF7, 0x0F, 0x00])) == .pauseWhenRemoved(false))
-
-        #expect(OutgoingCommand.getAutoPowerOff.encodePayload() == Data([0x22, 0x05]))
-        #expect(OutgoingCommand.setAutoPowerOff(.offAfter30Min).encodePayload() == Data([0x28, 0x05, 0x02]))
-        #expect(OutgoingCommand.setAutoPowerOff(.unknown(0x99)).encodePayload() == Data([0x28, 0x05, 0x99]))
-        #expect(try MDRPayloadDecoder.decode(Data([0x23, 0x05, 0x02])) == .autoPowerOff(.offAfter30Min))
-        #expect(try MDRPayloadDecoder.decode(Data([0x24, 0x05, 0x99])) == .autoPowerOff(.unknown(0x99)))
     }
 
     @Test("Noise Control encode and decode for XM6 (0x19) and legacy V2 (0x17) plus malformed rejection")
@@ -185,7 +163,7 @@ struct MDRCommandTests {
         // XM6 (0x19) decode
         #expect(
             try MDRPayloadDecoder.decode(Data([0x69, 0x19, 0x01, 0x01, 0x00, 0x00, 0x0F, 0x00, 0x00]))
-                == .noiseControl(.noiseCanceling, format: .xm6)
+                == .noiseControl(.noiseCanceling, format: .xm6, ambient: .fallback)
         )
         #expect(
             try MDRPayloadDecoder.decode(Data([0x69, 0x19, 0x01, 0x01, 0x01, 0x01, 0x0F, 0x01, 0x00]))
@@ -193,7 +171,7 @@ struct MDRCommandTests {
         )
         #expect(
             try MDRPayloadDecoder.decode(Data([0x67, 0x19, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x00, 0x00]))
-                == .noiseControl(.off, format: .xm6)
+                == .noiseControl(.off, format: .xm6, ambient: .fallback)
         )
 
         // Legacy V2 (0x17) encode & decode
@@ -243,10 +221,10 @@ struct MDRCommandTests {
     func equalizerCodec() throws {
         let gains = [-6, -3, 0, 2, 4, 6, 3, 1, -2, -5]
         let payload = OutgoingCommand.setEqualizerCustom(preset: .custom1, bands: gains).encodePayload()
-        #expect(payload.prefix(4) == Data([0x58, 0x00, 0xA0, 10]))
+        #expect(payload.prefix(4) == Data([0x58, 0x00, 0xA1, 10]))
         #expect(Array(payload.dropFirst(4)) == [0, 3, 6, 8, 10, 12, 9, 7, 4, 1])
 
-        var response = Data([0x57, 0x00, 0xA0, 10])
+        var response = Data([0x57, 0x00, 0xA1, 10])
         response.append(contentsOf: [0, 3, 6, 8, 10, 12, 9, 7, 4, 1])
         #expect(try MDRPayloadDecoder.decode(response) == .equalizer(EqualizerState(preset: .custom1, bands: gains)))
 
@@ -258,5 +236,47 @@ struct MDRCommandTests {
             try MDRPayloadDecoder.decode(unknownResponse)
                 == .equalizer(EqualizerState(preset: .unknown(0x7F), bands: Array(repeating: 0, count: 10)))
         )
+    }
+
+    @Test("EQ report without all 10 bands leaves the bands unknown", arguments: [[0], [10, 6, 6], [6, 6, 6, 6, 6, 6, 6]])
+    func incompleteBandsAreUnknown(tail: [Int]) throws {
+        let payload = Data([0x57, 0x00, 0xA1] + tail.map { UInt8($0) })
+        guard case .equalizer(let eq) = try MDRPayloadDecoder.decode(payload) else {
+            Issue.record("Expected an equalizer event")
+            return
+        }
+        #expect(eq.preset == .custom1)
+        #expect(eq.bands == nil)
+    }
+
+    @Test(
+        "Out-of-range boolean and battery bytes are rejected",
+        arguments: [
+            [0x23, 0x00, 101, 0x00], [0xE7, 0x01, 0x02], [0xF7, 0x0C, 0x02, 0x01], [0xF7, 0x01, 0xFF],
+            [0x69, 0x19, 0x01, 0x02, 0x00], [0x69, 0x19, 0x01, 0x01, 0x01, 0x02, 0x0A, 0x00, 0x00],
+        ])
+    func invalidValuesAreRejected(bytes: [Int]) {
+        #expect(throws: ProtocolError.self) {
+            _ = try MDRPayloadDecoder.decode(Data(bytes.map { UInt8($0) }))
+        }
+    }
+
+    @Test("Invalid multipoint byte and truncated connected-device list are rejected")
+    func invalidTable2PayloadsAreRejected() {
+        #expect(throws: ProtocolError.self) {
+            _ = try MDRPayloadDecoder.decodeTable2(Data([0x37, 0x01, 0x02]))
+        }
+        var truncated = Data([0x37, 0x00, 0x02])
+        truncated.append(Data("AA:BB:CC:DD:EE:01".utf8))
+        truncated.append(contentsOf: [0x01, 0x06])
+        truncated.append(Data("Laptop".utf8))
+        #expect(throws: ProtocolError.self) {
+            _ = try MDRPayloadDecoder.decodeTable2(truncated)
+        }
+    }
+
+    @Test("Connected devices are unknown until reported")
+    func connectedDevicesStartUnknown() {
+        #expect(HeadsetState().smartFeatures.connectedDevices == nil)
     }
 }

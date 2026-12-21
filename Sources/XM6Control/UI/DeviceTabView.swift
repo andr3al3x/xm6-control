@@ -8,7 +8,27 @@ struct DeviceTabView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ControlCard {
-                DevicePickerSection(viewModel: viewModel)
+                VStack(alignment: .leading, spacing: 8) {
+                    DevicePickerSection(viewModel: viewModel)
+
+                    HStack(spacing: 8) {
+                        if viewModel.canSwitchDevice, let device = viewModel.selectedDevice {
+                            Button {
+                                viewModel.connectSelectedDevice()
+                            } label: {
+                                Text("Switch to \(device.name)")
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        Spacer(minLength: 0)
+                        Button("Disconnect") {
+                            viewModel.disconnect()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .controlSize(.small)
+                }
             }
 
             ControlCard {
@@ -68,7 +88,8 @@ struct DeviceTabView: View {
                         .padding(6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxHeight: .infinity)
+                    // The popover is sized from its content, so the scrolling log needs a height of its own.
+                    .frame(height: 209)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(Color.primary.opacity(0.04))
@@ -104,6 +125,7 @@ struct DevicePickerSection: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Refresh paired Bluetooth devices")
+                .accessibilityLabel("Refresh paired Bluetooth devices")
             }
 
             if viewModel.pairedDevices.isEmpty {
@@ -111,7 +133,10 @@ struct DevicePickerSection: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             } else {
-                Picker("Device", selection: $viewModel.selectedDevice) {
+                Picker("Device", selection: $viewModel.selectedDeviceID) {
+                    if viewModel.selectedDeviceID == nil {
+                        Text("Select a device").tag(String?.none)
+                    }
                     ForEach(viewModel.pairedDevices) { device in
                         HStack {
                             Text(device.name)
@@ -119,7 +144,7 @@ struct DevicePickerSection: View {
                                 Text("• Connected")
                             }
                         }
-                        .tag(Optional(device))
+                        .tag(Optional(device.id))
                     }
                 }
                 .labelsHidden()

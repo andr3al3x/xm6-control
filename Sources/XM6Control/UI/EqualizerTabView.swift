@@ -10,14 +10,18 @@ struct EqualizerTabView: View {
         GridItem(.flexible(), spacing: 6),
     ]
 
-    private var activeEqualizer: EqualizerState {
-        viewModel.headsetState.equalizer ?? EqualizerState()
+    private var activePreset: EQPreset? {
+        viewModel.headsetState.equalizer?.preset
+    }
+
+    private var bands: [Int]? {
+        viewModel.headsetState.equalizer?.bands
     }
 
     private var presetOptions: [EQPreset] {
         var presets = EQPreset.knownCases
-        if !presets.contains(activeEqualizer.preset) {
-            presets.append(activeEqualizer.preset)
+        if let activePreset, !presets.contains(activePreset) {
+            presets.append(activePreset)
         }
         return presets
     }
@@ -33,12 +37,15 @@ struct EqualizerTabView: View {
                         Picker(
                             "EQ Preset",
                             selection: Binding(
-                                get: { activeEqualizer.preset },
-                                set: { viewModel.setEqualizerPreset($0) }
+                                get: { activePreset },
+                                set: { if let preset = $0 { viewModel.setEqualizerPreset(preset) } }
                             )
                         ) {
+                            if activePreset == nil {
+                                Text("Syncing…").tag(EQPreset?.none)
+                            }
                             ForEach(presetOptions) { preset in
-                                Text(preset.displayName).tag(preset)
+                                Text(preset.displayName).tag(Optional(preset))
                             }
                         }
                         .labelsHidden()
@@ -54,38 +61,32 @@ struct EqualizerTabView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .help("Reset all bands to 0 dB")
+                        .accessibilityLabel("Reset all bands to 0 dB")
+                        .disabled(bands == nil)
                     }
 
                     HStack(alignment: .bottom, spacing: 3) {
                         ForEach(0..<EqualizerState.bandCount, id: \.self) { index in
-                            let gain = activeEqualizer.bands[index]
-                            VStack(spacing: 4) {
-                                Text(gain > 0 ? "+\(gain)" : "\(gain)")
-                                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(gain == 0 ? Color.secondary : Color.accentColor)
-                                    .frame(height: 11)
-
-                                VerticalGainSlider(
-                                    value: gain,
-                                    range: EqualizerState.minGain...EqualizerState.maxGain
-                                ) { newGain in
-                                    viewModel.setEqualizerBand(index: index, gain: newGain)
-                                }
-                                .frame(width: 24, height: 96)
-
-                                Text(EqualizerState.bandLabels[index])
-                                    .font(.system(size: 8.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
+                            bandColumn(index: index, gain: bands?[index])
                         }
                     }
+                    .disabled(bands == nil)
                     .padding(.vertical, 6)
                     .padding(.horizontal, 4)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(Color.primary.opacity(0.04))
                     )
+                    .overlay {
+                        if bands == nil {
+                            Text("Waiting for band levels…")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(.regularMaterial))
+                        }
+                    }
                 }
             }
 
@@ -113,6 +114,32 @@ struct EqualizerTabView: View {
                 }
             }
         }
+    }
+
+    private func bandColumn(index: Int, gain: Int?) -> some View {
+        let label = EqualizerState.bandLabels[index]
+        return VStack(spacing: 4) {
+            Text(gain.map { $0 > 0 ? "+\($0)" : "\($0)" } ?? "–")
+                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .foregroundStyle((gain ?? 0) == 0 ? Color.secondary : Color.accentColor)
+                .frame(height: 11)
+                .accessibilityHidden(true)
+
+            VerticalGainSlider(
+                label: label.hasSuffix("k") ? "\(label.dropLast()) kilohertz" : "\(label) hertz",
+                value: gain,
+                range: EqualizerState.minGain...EqualizerState.maxGain
+            ) { newGain in
+                viewModel.setEqualizerBand(index: index, gain: newGain)
+            }
+            .frame(width: 24, height: 96)
+
+            Text(label)
+                .font(.system(size: 8.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -165,5 +192,6 @@ private struct CuratedProfileTile: View {
         .buttonStyle(.plain)
         .onHover { hover.isHovered = $0 }
         .help("\(profile.name) (\(profile.source)) — \(profile.subtitle)")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }

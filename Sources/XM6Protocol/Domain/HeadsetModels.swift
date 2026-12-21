@@ -30,6 +30,22 @@ public enum NoiseControlMode: Equatable, Sendable {
     }
 }
 
+/// Ambient Sound parameters, which the headset keeps while in ANC or Off.
+public struct AmbientSettings: Equatable, Sendable {
+    public let level: Int
+    public let focusOnVoice: Bool
+    public let autoAmbient: Bool
+
+    /// Used only while the headset has not reported its own settings.
+    public static let fallback = AmbientSettings(level: 15, focusOnVoice: false, autoAmbient: false)
+
+    public init(level: Int, focusOnVoice: Bool, autoAmbient: Bool) {
+        self.level = NoiseControlMode.clampedAmbientLevel(level)
+        self.focusOnVoice = focusOnVoice
+        self.autoAmbient = autoAmbient
+    }
+}
+
 public enum NoiseControlKind: String, CaseIterable, Identifiable, Sendable {
     case noiseCanceling = "ANC"
     case ambientSound = "Ambient"
@@ -41,9 +57,9 @@ public enum NoiseControlKind: String, CaseIterable, Identifiable, Sendable {
 /// Battery telemetry reported by the headset.
 public struct BatteryStatus: Equatable, Sendable {
     public let level: Int // 0...100
-    public let isCharging: Bool
+    public let isCharging: Bool? // nil: unrecognised charging byte
 
-    public init(level: Int, isCharging: Bool) {
+    public init(level: Int, isCharging: Bool?) {
         self.level = min(max(level, 0), 100)
         self.isCharging = isCharging
     }
@@ -119,9 +135,9 @@ public enum EQPreset: Equatable, Hashable, Identifiable, Sendable {
         case 0x06: self = .trebleBoost
         case 0x07: self = .bassBoost
         case 0x08: self = .speech
-        case 0xA0: self = .custom1
-        case 0xA1: self = .custom2
-        case 0xA2: self = .manual
+        case 0xA0: self = .manual
+        case 0xA1: self = .custom1
+        case 0xA2: self = .custom2
         default: self = .unknown(wireByte)
         }
     }
@@ -137,9 +153,9 @@ public enum EQPreset: Equatable, Hashable, Identifiable, Sendable {
         case .trebleBoost: return 0x06
         case .bassBoost: return 0x07
         case .speech: return 0x08
-        case .custom1: return 0xA0
-        case .custom2: return 0xA1
-        case .manual: return 0xA2
+        case .custom1: return 0xA1
+        case .custom2: return 0xA2
+        case .manual: return 0xA0
         case .unknown(let raw): return raw
         }
     }
@@ -184,27 +200,21 @@ public struct EqualizerState: Equatable, Sendable {
     public static let wireZeroOffset = 6
 
     public var preset: EQPreset
-    public var bands: [Int]
+    /// `nil` until the headset (or a pending write) provides all bands for `preset`.
+    public var bands: [Int]?
 
-    public init(preset: EQPreset = .off, bands: [Int] = Array(repeating: 0, count: 10)) {
+    public init(preset: EQPreset = .off, bands: [Int]? = nil) {
         self.preset = preset
-        if bands.count == Self.bandCount {
-            self.bands = bands.map { Self.clampedGain($0) }
-        } else {
-            var normalized = Array(repeating: 0, count: Self.bandCount)
-            for idx in 0..<min(bands.count, Self.bandCount) {
-                normalized[idx] = Self.clampedGain(bands[idx])
-            }
-            self.bands = normalized
-        }
+        self.bands = bands.flatMap { $0.count == Self.bandCount ? $0.map(Self.clampedGain) : nil }
+    }
+
+    /// Pads or truncates a curve being written to the band count of the wire format.
+    public static func normalizedBands(_ bands: [Int]) -> [Int] {
+        (0..<bandCount).map { $0 < bands.count ? clampedGain(bands[$0]) : 0 }
     }
 
     public static func clampedGain(_ gain: Int) -> Int {
         min(max(gain, minGain), maxGain)
-    }
-
-    public var wireBands: [UInt8] {
-        bands.map { UInt8(Self.clampedGain($0) + Self.wireZeroOffset) }
     }
 
     public static func fromWireBands(_ raw: [UInt8]) -> [Int] {
@@ -215,24 +225,16 @@ public struct EqualizerState: Equatable, Sendable {
 /// Auto Power Off behavior (preserves unknown wire values).
 public enum AutoPowerOffMode: Equatable, Hashable, Identifiable, Sendable {
     case offWhenRemoved
-    case offAfter5Min
-    case offAfter30Min
-    case offAfter60Min
-    case offAfter180Min
     case doNotTurnOff
     case unknown(UInt8)
 
     public static let knownCases: [AutoPowerOffMode] = [
-        .offWhenRemoved, .offAfter5Min, .offAfter30Min, .offAfter60Min, .offAfter180Min, .doNotTurnOff,
+        .offWhenRemoved, .doNotTurnOff,
     ]
 
     public init(wireByte: UInt8) {
         switch wireByte {
-        case 0x00: self = .offWhenRemoved
-        case 0x01: self = .offAfter5Min
-        case 0x02: self = .offAfter30Min
-        case 0x03: self = .offAfter60Min
-        case 0x04: self = .offAfter180Min
+        case 0x10: self = .offWhenRemoved
         case 0x11: self = .doNotTurnOff
         default: self = .unknown(wireByte)
         }
@@ -240,11 +242,7 @@ public enum AutoPowerOffMode: Equatable, Hashable, Identifiable, Sendable {
 
     public var wireByte: UInt8 {
         switch self {
-        case .offWhenRemoved: return 0x00
-        case .offAfter5Min: return 0x01
-        case .offAfter30Min: return 0x02
-        case .offAfter60Min: return 0x03
-        case .offAfter180Min: return 0x04
+        case .offWhenRemoved: return 0x10
         case .doNotTurnOff: return 0x11
         case .unknown(let raw): return raw
         }
@@ -255,10 +253,6 @@ public enum AutoPowerOffMode: Equatable, Hashable, Identifiable, Sendable {
     public var displayName: String {
         switch self {
         case .offWhenRemoved: return "When Taken Off"
-        case .offAfter5Min: return "After 5 min"
-        case .offAfter30Min: return "After 30 min"
-        case .offAfter60Min: return "After 60 min"
-        case .offAfter180Min: return "After 3 hours"
         case .doNotTurnOff: return "Do Not Turn Off"
         case .unknown(let raw): return String(format: "Mode 0x%02X", raw)
         }
@@ -270,7 +264,7 @@ public struct SmartFeaturesState: Equatable, Sendable {
     public var dseeExtremeEnabled: Bool?
     public var speakToChatEnabled: Bool?
     public var multipointEnabled: Bool?
-    public var connectedDevices: [String]
+    public var connectedDevices: [String]?
     public var pauseWhenTakenOff: Bool?
     public var autoPowerOff: AutoPowerOffMode?
 
@@ -278,7 +272,7 @@ public struct SmartFeaturesState: Equatable, Sendable {
         dseeExtremeEnabled: Bool? = nil,
         speakToChatEnabled: Bool? = nil,
         multipointEnabled: Bool? = nil,
-        connectedDevices: [String] = [],
+        connectedDevices: [String]? = nil,
         pauseWhenTakenOff: Bool? = nil,
         autoPowerOff: AutoPowerOffMode? = nil
     ) {
@@ -299,9 +293,7 @@ public struct HeadsetState: Equatable, Sendable {
     public var audioCodec: AudioCodec?
     public var battery: BatteryStatus?
     public var noiseControl: NoiseControlMode?
-    public var lastAmbientLevel: Int
-    public var lastFocusOnVoice: Bool
-    public var lastAutoAmbient: Bool
+    public var ambientSettings: AmbientSettings?
     public var equalizer: EqualizerState?
     public var smartFeatures: SmartFeaturesState
 
@@ -311,9 +303,7 @@ public struct HeadsetState: Equatable, Sendable {
         audioCodec: AudioCodec? = nil,
         battery: BatteryStatus? = nil,
         noiseControl: NoiseControlMode? = nil,
-        lastAmbientLevel: Int = 15,
-        lastFocusOnVoice: Bool = false,
-        lastAutoAmbient: Bool = false,
+        ambientSettings: AmbientSettings? = nil,
         equalizer: EqualizerState? = nil,
         smartFeatures: SmartFeaturesState = SmartFeaturesState()
     ) {
@@ -322,9 +312,7 @@ public struct HeadsetState: Equatable, Sendable {
         self.audioCodec = audioCodec
         self.battery = battery
         self.noiseControl = noiseControl
-        self.lastAmbientLevel = NoiseControlMode.clampedAmbientLevel(lastAmbientLevel)
-        self.lastFocusOnVoice = lastFocusOnVoice
-        self.lastAutoAmbient = lastAutoAmbient
+        self.ambientSettings = ambientSettings
         self.equalizer = equalizer
         self.smartFeatures = smartFeatures
     }

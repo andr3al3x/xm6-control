@@ -7,7 +7,7 @@ struct MDRSessionTests {
     private func sentFrames(in effects: [SessionEffect]) throws -> [MDRFrame] {
         var frames: [MDRFrame] = []
         for effect in effects {
-            if case .sendWireData(let data, _) = effect {
+            if case .sendWireData(let data, _, _) = effect {
                 frames.append(try MDRFrame.decode(data))
             }
         }
@@ -73,7 +73,7 @@ struct MDRSessionTests {
         var session = MDRSession()
         #expect(!session.hasCompletedHandshake)
 
-        let batteryFrame = MDRFrame(dataType: .dataMdr, sequenceNumber: 1, payload: Data([0x24, 0x00, 91, 0x00]))
+        let batteryFrame = MDRFrame(dataType: .dataMdr, sequenceNumber: 1, payload: Data([0x25, 0x00, 91, 0x00]))
         let firstEffects = session.receive(batteryFrame.encode())
 
         #expect(try sentFrames(in: firstEffects) == [MDRFrame(dataType: .ack, sequenceNumber: 0)])
@@ -95,11 +95,11 @@ struct MDRSessionTests {
     @Test("Duplicate incoming frame emits ACK without re-applying or re-emitting receivedEvent")
     func duplicateIncomingFrameAcksWithoutReapplying() throws {
         var session = MDRSession()
-        let firstFrame = MDRFrame(dataType: .dataMdr, sequenceNumber: 1, payload: Data([0x24, 0x00, 80, 0x00]))
+        let firstFrame = MDRFrame(dataType: .dataMdr, sequenceNumber: 1, payload: Data([0x25, 0x00, 80, 0x00]))
         _ = session.receive(firstFrame.encode())
 
         // Same sequence bit (1) with different payload simulates a duplicate/retransmission
-        let duplicateFrame = MDRFrame(dataType: .dataMdr, sequenceNumber: 1, payload: Data([0x24, 0x00, 50, 0x01]))
+        let duplicateFrame = MDRFrame(dataType: .dataMdr, sequenceNumber: 1, payload: Data([0x25, 0x00, 50, 0x01]))
         let dupEffects = session.receive(duplicateFrame.encode())
 
         #expect(try sentFrames(in: dupEffects) == [MDRFrame(dataType: .ack, sequenceNumber: 0)])
@@ -148,7 +148,7 @@ struct MDRSessionTests {
         #expect(session.confirmedState.noiseControl == .noiseCanceling)
 
         // Unrelated battery NTFY updates confirmed battery without clobbering pending noiseControl
-        let batteryNtfy = MDRFrame(dataType: .dataMdr, sequenceNumber: 0, payload: Data([0x24, 0x00, 85, 0x01]))
+        let batteryNtfy = MDRFrame(dataType: .dataMdr, sequenceNumber: 0, payload: Data([0x25, 0x00, 85, 0x01]))
         _ = session.receive(batteryNtfy.encode())
         #expect(session.confirmedState.battery == BatteryStatus(level: 85, isCharging: true))
         #expect(session.state.battery == BatteryStatus(level: 85, isCharging: true))
@@ -201,9 +201,9 @@ struct MDRSessionTests {
         #expect(sentNext.first?.sequenceNumber == 1)
         #expect(sentNext.first?.payload == OutgoingCommand.setNoiseControl(latestMode).encodePayload())
 
-        // ACK latest setNoiseControl -> queue is empty and state is confirmed
+        // ACK latest setNoiseControl -> only its read-back follows and state is confirmed
         let doneEffects = session.receive(MDRFrame.ack(forReceivedSequence: 1).encode())
-        #expect(try sentFrames(in: doneEffects).isEmpty)
+        #expect(try sentFrames(in: doneEffects).map(\.payload) == [OutgoingCommand.getNoiseControl().encodePayload()])
         #expect(session.confirmedState.noiseControl == latestMode)
     }
 

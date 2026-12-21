@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import XM6AppCore
 import XM6Protocol
 
 /// Renders a single composite Retina `NSImage` for the macOS menu bar:
@@ -62,7 +63,7 @@ enum MenuBarIconRenderer {
                 fillPath.fill()
 
                 // Bright top cap highlight when charging
-                if battery.isCharging {
+                if battery.isCharging == true {
                     let capRect = NSRect(
                         x: trackRect.minX + 0.75,
                         y: min(trackRect.minY + fillHeight - 2.0, trackRect.maxY - 2.5),
@@ -93,15 +94,15 @@ enum MenuBarIconRenderer {
     }
 
     private static func fillColor(for battery: BatteryStatus) -> NSColor {
-        if battery.isCharging {
+        if battery.isCharging == true {
             return NSColor(srgbRed: 0.19, green: 0.85, blue: 0.36, alpha: 1.0)
         }
-        switch battery.level {
-        case 41...100:
+        switch BatteryLevelBand(level: battery.level) {
+        case .normal:
             return NSColor(srgbRed: 0.20, green: 0.80, blue: 0.35, alpha: 1.0) // macOS green
-        case 21...40:
+        case .low:
             return NSColor(srgbRed: 1.00, green: 0.62, blue: 0.04, alpha: 1.0) // macOS amber
-        default:
+        case .critical:
             return NSColor(srgbRed: 1.00, green: 0.23, blue: 0.19, alpha: 1.0) // macOS red
         }
     }

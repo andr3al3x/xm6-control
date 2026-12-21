@@ -75,6 +75,10 @@ public enum ConnectionState: Equatable, Sendable {
 public protocol BluetoothTransport: AnyObject {
     var onDataReceived: ((Data) -> Void)? { get set }
     var onDisconnected: ((String?) -> Void)? { get set }
+    /// A paired device's baseband link came up or went down, identified by `BluetoothDeviceInfo.id`.
+    var onDeviceConnected: ((String) -> Void)? { get set }
+    var onDeviceDisconnected: ((String) -> Void)? { get set }
+    var isBluetoothAvailable: Bool { get }
 
     func pairedDevices() -> [BluetoothDeviceInfo]
     func connect(to device: BluetoothDeviceInfo) async throws

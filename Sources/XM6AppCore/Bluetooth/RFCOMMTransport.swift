@@ -9,6 +9,8 @@ import Foundation
 public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
     public var onDataReceived: ((Data) -> Void)?
     public var onDisconnected: ((String?) -> Void)?
+    public var onDeviceConnected: ((String) -> Void)?
+    public var onDeviceDisconnected: ((String) -> Void)?
 
     // periphery:ignore - retains active IOBluetoothDevice for the lifetime of the RFCOMM channel
     private var activeDevice: IOBluetoothDevice?
@@ -16,9 +18,18 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
     private var openingChannel: IOBluetoothRFCOMMChannel?
     private var openContinuation: CheckedContinuation<IOBluetoothRFCOMMChannel, Error>?
     private var sdpContinuation: CheckedContinuation<Void, Never>?
+    private var disconnectNotifications: [String: IOBluetoothUserNotification] = [:]
+    /// Identifies the current attempt, so a late cancellation handler cannot cancel a newer one.
+    private var generation = 0
 
     override public init() {
         super.init()
+        IOBluetoothDevice.register(forConnectNotifications: self, selector: #selector(deviceDidConnect(_:device:)))
+    }
+
+    public var isBluetoothAvailable: Bool {
+        guard let controller = IOBluetoothHostController.default() else { return false }
+        return controller.powerState != kBluetoothHCIPowerStateOFF
     }
 
     public func pairedDevices() -> [BluetoothDeviceInfo] {
@@ -49,29 +60,51 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
     public func connect(to deviceInfo: BluetoothDeviceInfo) async throws {
         disconnect()
 
+        guard isBluetoothAvailable else { throw TransportError.bluetoothUnavailable }
         guard let device = IOBluetoothDevice(addressString: deviceInfo.address) else {
             throw TransportError.deviceNotFound(deviceInfo.address)
         }
 
         self.activeDevice = device
+        // Covers a link that was up before connect notifications were registered.
+        if device.isConnected() {
+            observeDisconnect(of: device)
+        }
 
-        // Resolve RFCOMM channel via cached SDP records first, then async SDP query, else channel 9.
-        let channelID = await resolveRFCOMMChannelID(for: device) ?? SonyBluetoothConstants.defaultRFCOMMChannelID
+        let channel = try await openControlChannel(on: device)
+
+        // The open completion already assigned the channel; it may have been closed or cancelled since.
+        guard !Task.isCancelled else {
+            close(channel)
+            throw CancellationError()
+        }
+        guard rfcommChannel === channel else { throw TransportError.channelNotOpen }
+    }
+
+    /// A cached SDP channel number can be out of date, so its failure earns one fresh query.
+    private func openControlChannel(on device: IOBluetoothDevice) async throws -> IOBluetoothRFCOMMChannel {
+        if let cached = cachedRFCOMMChannelID(for: device) {
+            do {
+                return try await openChannelAsync(on: device, channelID: cached)
+            } catch TransportError.rfcommOpenFailed {
+                try Task.checkCancellation()
+            }
+        }
+
+        await performAsyncSDPQuery(for: device)
         try Task.checkCancellation()
-
-        let channel = try await openChannelAsync(on: device, channelID: channelID)
-        self.rfcommChannel = channel
+        let channelID = cachedRFCOMMChannelID(for: device) ?? SonyBluetoothConstants.defaultRFCOMMChannelID
+        return try await openChannelAsync(on: device, channelID: channelID)
     }
 
     public func disconnect() {
+        generation += 1
         cancelPendingOpen(with: TransportError.cancelled)
         finishPendingSDP()
 
         if let channel = rfcommChannel {
-            channel.setDelegate(nil)
-            channel.close()
+            close(channel)
         }
-        rfcommChannel = nil
         activeDevice = nil
     }
 
@@ -84,9 +117,15 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
         }
 
         var mutableBytes = [UInt8](data)
+        let mtu = max(Int(channel.getMTU()), 1)
         let status: IOReturn = mutableBytes.withUnsafeMutableBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return kIOReturnBadArgument }
-            return channel.writeSync(baseAddress, length: UInt16(rawBuffer.count))
+            for offset in stride(from: 0, to: rawBuffer.count, by: mtu) {
+                let length = UInt16(min(mtu, rawBuffer.count - offset))
+                let chunkStatus = channel.writeSync(baseAddress + offset, length: length)
+                guard chunkStatus == kIOReturnSuccess else { return chunkStatus }
+            }
+            return kIOReturnSuccess
         }
 
         guard status == kIOReturnSuccess else {
@@ -94,10 +133,19 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
         }
     }
 
+    private func close(_ channel: IOBluetoothRFCOMMChannel) {
+        channel.setDelegate(nil)
+        channel.close()
+        if rfcommChannel === channel {
+            rfcommChannel = nil
+        }
+    }
+
     // MARK: - Non-Blocking Open & SDP
 
     private func openChannelAsync(on device: IOBluetoothDevice, channelID: UInt8) async throws -> IOBluetoothRFCOMMChannel {
-        try await withTaskCancellationHandler {
+        let attempt = generation
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 var candidateChannel: IOBluetoothRFCOMMChannel?
                 let status = device.openRFCOMMChannelAsync(
@@ -112,6 +160,7 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
                 }
 
                 if channel.isOpen() {
+                    self.rfcommChannel = channel
                     continuation.resume(returning: channel)
                     return
                 }
@@ -121,14 +170,15 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
             }
         } onCancel: {
             Task { @MainActor [weak self] in
+                guard self?.generation == attempt else { return }
                 self?.cancelPendingOpen(with: TransportError.cancelled)
             }
         }
     }
 
     private func cancelPendingOpen(with error: Error) {
+        // The delegate stays set so that a late open completion still arrives and closes the channel.
         if let opening = openingChannel {
-            opening.setDelegate(nil)
             opening.close()
             openingChannel = nil
         }
@@ -136,15 +186,6 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
             openContinuation = nil
             continuation.resume(throwing: error)
         }
-    }
-
-    private func resolveRFCOMMChannelID(for device: IOBluetoothDevice) async -> UInt8? {
-        if let cached = cachedRFCOMMChannelID(for: device) {
-            return cached
-        }
-
-        await performAsyncSDPQuery(for: device)
-        return cachedRFCOMMChannelID(for: device)
     }
 
     private func cachedRFCOMMChannelID(for device: IOBluetoothDevice) -> UInt8? {
@@ -171,6 +212,7 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
         }
         defer { timeoutTask.cancel() }
 
+        let attempt = generation
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 self.sdpContinuation = continuation
@@ -181,6 +223,7 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
             }
         } onCancel: {
             Task { @MainActor [weak self] in
+                guard self?.generation == attempt else { return }
                 self?.finishPendingSDP()
             }
         }
@@ -208,17 +251,18 @@ public final class IOBluetoothRFCOMMTransport: NSObject, BluetoothTransport {
 
     // MARK: - Main-Actor Delegate Handlers
 
-    private func handleOpenComplete(channelID: ObjectIdentifier, status: IOReturn) {
-        guard let channel = openingChannel, ObjectIdentifier(channel) == channelID else { return }
-        openingChannel = nil
-        guard let continuation = openContinuation else {
-            channel.setDelegate(nil)
-            channel.close()
+    private func handleOpenComplete(channel: IOBluetoothRFCOMMChannel, status: IOReturn) {
+        guard channel === openingChannel, let continuation = openContinuation else {
+            if channel !== rfcommChannel {
+                close(channel)
+            }
             return
         }
+        openingChannel = nil
         openContinuation = nil
 
         if status == kIOReturnSuccess {
+            rfcommChannel = channel
             continuation.resume(returning: channel)
         } else {
             channel.setDelegate(nil)
@@ -249,15 +293,15 @@ extension IOBluetoothRFCOMMTransport: IOBluetoothRFCOMMChannelDelegate {
         status error: IOReturn
     ) {
         guard let rfcommChannel else { return }
-        let channelID = ObjectIdentifier(rfcommChannel)
+        nonisolated(unsafe) let channel = rfcommChannel
         if Thread.isMainThread {
             MainActor.assumeIsolated {
-                handleOpenComplete(channelID: channelID, status: error)
+                handleOpenComplete(channel: channel, status: error)
             }
         } else {
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
-                    self?.handleOpenComplete(channelID: channelID, status: error)
+                    self?.handleOpenComplete(channel: channel, status: error)
                 }
             }
         }
@@ -296,6 +340,58 @@ extension IOBluetoothRFCOMMTransport: IOBluetoothRFCOMMChannelDelegate {
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     self?.handleChannelClosed(channelID: channelID)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Device Link Notifications
+
+extension IOBluetoothRFCOMMTransport {
+    private func observeDisconnect(of device: IOBluetoothDevice) {
+        guard let address = device.addressString, disconnectNotifications[address] == nil else { return }
+        disconnectNotifications[address] = device.register(
+            forDisconnectNotification: self, selector: #selector(deviceDidDisconnect(_:device:)))
+    }
+
+    private func handleDeviceConnected(_ device: IOBluetoothDevice) {
+        guard let address = device.addressString else { return }
+        observeDisconnect(of: device)
+        onDeviceConnected?(address)
+    }
+
+    private func handleDeviceDisconnected(_ device: IOBluetoothDevice) {
+        guard let address = device.addressString else { return }
+        disconnectNotifications.removeValue(forKey: address)?.unregister()
+        onDeviceDisconnected?(address)
+    }
+
+    @objc nonisolated private func deviceDidConnect(_: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        nonisolated(unsafe) let device = device
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                handleDeviceConnected(device)
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.handleDeviceConnected(device)
+                }
+            }
+        }
+    }
+
+    @objc nonisolated private func deviceDidDisconnect(_: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        nonisolated(unsafe) let device = device
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                handleDeviceDisconnected(device)
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.handleDeviceDisconnected(device)
                 }
             }
         }

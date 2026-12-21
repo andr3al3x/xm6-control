@@ -22,7 +22,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
-        app.run()
+        // `NSApplication.delegate` is weak.
+        withExtendedLifetime(delegate) {
+            app.run()
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
