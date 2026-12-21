@@ -5,58 +5,50 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 MIN_PROTOCOL_LINE_COVERAGE=65
+MIN_APPCORE_LINE_COVERAGE=52
 
-find_tool() {
-  local name="$1"
-  local mise_bin
-  mise_bin="$(find "$HOME/.local/share/mise/installs/$name" -maxdepth 2 -type f -name "$name" 2>/dev/null | head -n 1 || true)"
-  if [[ -n "$mise_bin" && -x "$mise_bin" ]]; then
-    echo "$mise_bin"
-    return 0
-  fi
-  if command -v "$name" >/dev/null 2>&1; then
-    command -v "$name"
-    return 0
-  fi
-  echo "ERROR: '$name' not found. Run 'mise install' to install repo tools." >&2
-  return 1
-}
-
-SWIFTLINT_BIN="$(find_tool swiftlint)"
-PERIPHERY_BIN="$(find_tool periphery)"
+PERIPHERY_BIN="$(mise which periphery)"
 
 echo "==> [1/5] SwiftLint (AST complexity, safety, architecture boundaries)"
-DYLD_FRAMEWORK_PATH=/Library/Developer/CommandLineTools/usr/lib \
-  "$SWIFTLINT_BIN" lint --strict --config .swiftlint.yml --no-cache
+./scripts/swiftlint.sh
 
 echo "==> [2/5] Apple swift-format lint"
 swift format lint --strict --configuration .swift-format -r -p Sources Tests
 
-echo "==> [3/5] Unit tests + XM6Protocol coverage gate (>= ${MIN_PROTOCOL_LINE_COVERAGE}%)"
+echo "==> [3/5] Unit tests + line coverage gates"
 # shellcheck disable=SC2086
 swift test --enable-code-coverage ${SWIFT_BUILD_FLAGS:-} -Xswiftc -warnings-as-errors
 
 # shellcheck disable=SC2086
 BIN_DIR="$(swift build --show-bin-path ${SWIFT_BUILD_FLAGS:-})"
 PROFDATA="$BIN_DIR/codecov/default.profdata"
-TEST_BIN="$BIN_DIR/XM6ControlPackageTests.xctest/Contents/MacOS/XM6ControlPackageTests"
-if [[ ! -f "$TEST_BIN" ]]; then
-  TEST_BIN="$BIN_DIR/XM6ProtocolTests.xctest/Contents/MacOS/XM6ProtocolTests"
-fi
 
-if [[ -f "$PROFDATA" && -f "$TEST_BIN" ]]; then
-  COV_REPORT="$(xcrun llvm-cov report "$TEST_BIN" -instr-profile="$PROFDATA" Sources/XM6Protocol)"
-  echo "$COV_REPORT"
-  LINE_COV="$(echo "$COV_REPORT" | awk '/^TOTAL/ { gsub(/%/, "", $10); print $10 }')"
-  if awk "BEGIN { exit !($LINE_COV + 0 < $MIN_PROTOCOL_LINE_COVERAGE) }"; then
-    echo "ERROR: XM6Protocol line coverage (${LINE_COV}%) is below ${MIN_PROTOCOL_LINE_COVERAGE}%." >&2
+gate_coverage() {
+  local module="$1" floor="$2"
+  shift 2
+  local test_bin="$BIN_DIR/XM6ControlPackageTests.xctest/Contents/MacOS/XM6ControlPackageTests"
+  if [[ ! -f "$test_bin" ]]; then
+    test_bin="$BIN_DIR/${module}Tests.xctest/Contents/MacOS/${module}Tests"
+  fi
+  if [[ ! -f "$PROFDATA" || ! -f "$test_bin" ]]; then
+    echo "ERROR: Coverage artifacts not found at $PROFDATA and $test_bin" >&2
     exit 1
   fi
-  echo "OK: XM6Protocol line coverage is ${LINE_COV}% (>= ${MIN_PROTOCOL_LINE_COVERAGE}%)."
-else
-  echo "ERROR: Coverage artifacts not found at $PROFDATA" >&2
-  exit 1
-fi
+
+  local report line_cov
+  report="$(xcrun llvm-cov report "$test_bin" -instr-profile="$PROFDATA" "$@" "Sources/$module")"
+  echo "$report"
+  line_cov="$(echo "$report" | awk '/^TOTAL/ { gsub(/%/, "", $10); print $10 }')"
+  if awk "BEGIN { exit !($line_cov + 0 < $floor) }"; then
+    echo "ERROR: $module line coverage (${line_cov}%) is below ${floor}%." >&2
+    exit 1
+  fi
+  echo "OK: $module line coverage is ${line_cov}% (>= ${floor}%)."
+}
+
+gate_coverage XM6Protocol "$MIN_PROTOCOL_LINE_COVERAGE"
+# RFCOMMTransport wraps IOBluetooth and needs real hardware to run.
+gate_coverage XM6AppCore "$MIN_APPCORE_LINE_COVERAGE" -ignore-filename-regex='RFCOMMTransport\.swift'
 
 echo "==> [4/5] Periphery dead-code scan"
 INDEX_STORE=""

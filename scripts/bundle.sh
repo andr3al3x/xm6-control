@@ -70,6 +70,7 @@ EOF
 
 echo "Ad-hoc signing $APP_BUNDLE..."
 codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --strict "$APP_BUNDLE"
 touch "$APP_BUNDLE"
 
 echo "Done! Launch with:"

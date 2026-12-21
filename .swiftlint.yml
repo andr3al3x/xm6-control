@@ -48,16 +48,36 @@ nesting:
   function_level: 3
 
 custom_rules:
+  # The boundary rules anchor on the `import` keyword, not the line start, so that
+  # attributes and access modifiers before it cannot hide an import.
   no_platform_imports_in_protocol:
     name: "Pure XM6Protocol Boundary"
     included: "Sources/XM6Protocol/.*\\.swift"
-    regex: "^import\\s+(IOBluetooth|AppKit|SwiftUI|ServiceManagement)\\b"
-    message: "Sources/XM6Protocol must remain pure Swift with zero platform/UI framework imports."
+    regex: '\bimport\s+(?>(?:(?:typealias|struct|class|enum|protocol|let|var|func|actor|macro)\s+)?)(?!Foundation\b)`?\w+'
+    excluded_match_kinds: &non_code [comment, comment.mark, comment.url, doccomment, doccomment.field, string]
+    message: "Sources/XM6Protocol may import only Foundation."
+    severity: error
+
+  no_swiftui_in_app_core:
+    name: "XM6AppCore Boundary"
+    included: "Sources/XM6AppCore/.*\\.swift"
+    regex: '\bimport\s+(?>(?:(?:typealias|struct|class|enum|protocol|let|var|func|actor|macro)\s+)?)`?SwiftUI(Core)?\b'
+    excluded_match_kinds: *non_code
+    message: "Sources/XM6AppCore must not import SwiftUI."
+    severity: error
+
+  no_iobluetooth_in_app:
+    name: "XM6Control Boundary"
+    included: "Sources/XM6Control/.*\\.swift"
+    regex: '\bimport\s+(?>(?:(?:typealias|struct|class|enum|protocol|let|var|func|actor|macro)\s+)?)`?IOBluetooth(UI)?\b'
+    excluded_match_kinds: *non_code
+    message: "Sources/XM6Control must not import IOBluetooth; go through XM6AppCore."
     severity: error
 
   no_state_macro_in_ui:
     name: "No @State Macro (CommandLineTools Compatibility)"
     included: "Sources/(XM6AppCore|XM6Control)/.*\\.swift"
-    regex: "^\\s*@State\\b"
+    regex: '@(SwiftUI\.)?State\b'
+    excluded_match_kinds: *non_code
     message: "Avoid @State (invokes SwiftUIMacros unavailable in CommandLineTools-only builds); use @ObservedObject or @StateObject."
     severity: error
